@@ -152,6 +152,7 @@ async function sync(forcePull: boolean): Promise<string> {
       : undefined,
   );
   window.dispatchEvent(new Event("proposal-changed"));
+  if (result.branchPublished) return "Perubahan dalam jalur tersimpan · usulan lainnya menunggu admin";
   if (result.proposalId) return "Usulan terkirim · menunggu persetujuan admin";
   return "Tersinkron · revisi " + result.revision;
 }

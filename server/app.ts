@@ -1,3 +1,4 @@
+import { partitionBranch } from "./branch-edits.ts";
 import {prepareReviewedProposal} from "./reviewed-proposal.ts";
 import {DEFAULT_PUBLIC_PRIVACY,parsePublicPrivacy,privacyKey} from "../src/public-privacy.ts";
 import {historyCursor} from "../src/audit-history.ts";
@@ -32,6 +33,7 @@ interface User {
   login: string;
   role: Role;
   active: number;
+  branch_id: string | null;
 }
 interface Proposal {
   id: string;
@@ -100,6 +102,44 @@ const publicUser = (u: User) => ({
   role: u.role,
 });
 
+async function snapshotArchives(full: { state: ReturnType<typeof emptyState>; files: Record<string,string> }) {
+  const canonical = await createBackup(
+    full.state,
+    async (id) => full.files[id],
+  );
+  const redacted = structuredClone(full.state);
+  redacted.persons = redacted.persons.filter((p) => !p.deletedAt);
+  const live = new Set(redacted.persons.map((p) => p.id));
+  redacted.parents = redacted.parents.filter(
+    (l) => live.has(l.parentId) && live.has(l.childId),
+  );
+  redacted.siblings = (redacted.siblings ?? []).filter(
+    (l) => live.has(l.olderId) && live.has(l.youngerId),
+  );
+  redacted.unions = redacted.unions.filter((u) =>
+    u.members.every((id) => live.has(id)),
+  );
+  redacted.memories = redacted.memories.map((m) => ({
+    ...m,
+    personIds: m.personIds.filter((id) => live.has(id)),
+  }));
+  if (redacted.rootId && !live.has(redacted.rootId))
+    redacted.rootId = redacted.persons[0]?.id ?? null;
+  const mediaIds = new Set([
+    ...(redacted.familyProfile?.coverPhotoId ? [redacted.familyProfile.coverPhotoId] : []),
+    ...redacted.persons.flatMap((p) => (p.photoId ? [p.photoId] : [])),
+    ...redacted.memories.flatMap((m) => m.mediaIds),
+  ]);
+  redacted.media = redacted.media.filter((m) => mediaIds.has(m.id));
+  for (const p of redacted.persons) {
+    p.nik = "";
+    p.address = "";
+    p.addressMode = "manual";
+  }
+  const view = await createBackup(redacted, async (id) => full.files[id]);
+  return { canonical, view };
+}
+
 export async function createFamilyServer(options: {
   database: string;
   origin: string;
@@ -113,6 +153,7 @@ export async function createFamilyServer(options: {
   const db = new PostgresDatabase(options.database);
   (await db.exec(`
     CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE, name TEXT NOT NULL, salt TEXT NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','editor','viewer')), active INTEGER NOT NULL DEFAULT 1);
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS branch_id TEXT;
     CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires BIGINT NOT NULL);
     CREATE TABLE IF NOT EXISTS invites(code_hash TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('editor','viewer')), expires BIGINT NOT NULL, used_by TEXT REFERENCES users(id), created_by TEXT NOT NULL REFERENCES users(id));
     CREATE TABLE IF NOT EXISTS family(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, full_zip BYTEA NOT NULL, view_zip BYTEA NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL REFERENCES users(id));
@@ -372,10 +413,13 @@ export async function createFamilyServer(options: {
       }
       if (method === "GET" && path === "/api/members") {
         (await auth(req, "owner"));
+        const family = await db.prepare("SELECT full_zip FROM family WHERE id=1").get();
+        const persons = family ? (await inspectBackup(family.full_zip)).state.persons : [];
         return respond(res, 200, {
+          profiles: persons.filter(p => !p.deletedAt).map(({id, name, birth}) => ({id, name, birth})),
           users: (await db
             .prepare(
-              "SELECT id,name,login,role,active FROM users ORDER BY name",
+              "SELECT id,name,login,role,active,branch_id FROM users ORDER BY name",
             )
             .all()),
           audit: (await db
@@ -384,6 +428,21 @@ export async function createFamilyServer(options: {
             )
             .all()),
         });
+      }
+      if (method === "POST" && path === "/api/member-branch") {
+        const owner = await auth(req, "owner");
+        const data = await json(req);
+        const id = text(data.id, 64);
+        const branch = data.branchId === null ? null : text(data.branchId, 64);
+        if (branch) {
+          const row = await db.prepare("SELECT full_zip FROM family WHERE id=1").get();
+          if (!row || !(await inspectBackup(row.full_zip)).state.persons.some(p => p.id === branch && !p.deletedAt))
+            fail(400, "Pilih profil dari pohon resmi terbaru.");
+        }
+        const updated = await db.prepare("UPDATE users SET branch_id=? WHERE id=? AND role='editor'").run(branch, id);
+        if (!updated.changes) fail(400, "Pilih akun anggota yang bisa mengedit.");
+        await audit(owner.id, "member-branch:" + id + ":" + (branch ?? "none"));
+        return respond(res, 200, {ok: true});
       }
       if (method === "POST" && path === "/api/member") {
         const u = (await auth(req, "owner")),
@@ -684,52 +743,37 @@ export async function createFamilyServer(options: {
         const full = prepared!;
         // Preferences are local to each device, never authoritative shared data.
         full.state.settings = emptyState().settings;
-        const canonical = await createBackup(
-          full.state,
-          async (id) => full.files[id],
-        );
-        const redacted = structuredClone(full.state);
-        redacted.persons = redacted.persons.filter((p) => !p.deletedAt);
-        const live = new Set(redacted.persons.map((p) => p.id));
-        redacted.parents = redacted.parents.filter(
-          (l) => live.has(l.parentId) && live.has(l.childId),
-        );
-        redacted.siblings = (redacted.siblings ?? []).filter(
-          (l) => live.has(l.olderId) && live.has(l.youngerId),
-        );
-        redacted.unions = redacted.unions.filter((u) =>
-          u.members.every((id) => live.has(id)),
-        );
-        redacted.memories = redacted.memories.map((m) => ({
-          ...m,
-          personIds: m.personIds.filter((id) => live.has(id)),
-        }));
-        if (redacted.rootId && !live.has(redacted.rootId))
-          redacted.rootId = redacted.persons[0]?.id ?? null;
-        const mediaIds = new Set([
-          ...(redacted.familyProfile?.coverPhotoId ? [redacted.familyProfile.coverPhotoId] : []),
-          ...redacted.persons.flatMap((p) => (p.photoId ? [p.photoId] : [])),
-          ...redacted.memories.flatMap((m) => m.mediaIds),
-        ]);
-        redacted.media = redacted.media.filter((m) => mediaIds.has(m.id));
-        for (const p of redacted.persons) {
-          p.nik = "";
-          p.address = "";
-          p.addressMode = "manual";
-        }
-        const view = await createBackup(redacted, async (id) => full.files[id]);
+        const { canonical, view } = await snapshotArchives(full);
         (await auth(req, "write"));
         (await db.exec("BEGIN IMMEDIATE"));
         try {
           const row = (await db
-            .prepare("SELECT revision FROM family WHERE id=1")
-            .get()) as { revision: number } | undefined;
+            .prepare("SELECT revision,full_zip FROM family WHERE id=1")
+            .get()) as { revision: number; full_zip: Uint8Array } | undefined;
           if ((row?.revision ?? 0) !== base)
             fail(
               409,
               "Data server sudah berubah. Salinan lokal tetap aman; selesaikan konflik dahulu.",
             );
-          if (u.role === "editor") {
+          let revision = base;
+          let review = u.role === "editor";
+          if (review && u.branch_id && row) {
+            const before = await inspectBackup(row.full_zip);
+            const parts = partitionBranch(before, full, u.branch_id);
+            review = parts.review;
+            if (parts.official) {
+              const official = await snapshotArchives(parts.official);
+              revision++;
+              await db.prepare("UPDATE family SET revision=?,full_zip=?,view_zip=?,updated_at=?,updated_by=? WHERE id=1")
+                .run(revision, official.canonical, official.view, new Date().toISOString(), u.id);
+              await audit(u.id, "snapshot:" + revision);
+            }
+            if (!review) {
+              await db.exec("COMMIT");
+              return respond(res, 200, { revision });
+            }
+          }
+          if (review) {
             const existing = (await db
               .prepare(
                 "SELECT id,version FROM proposals WHERE actor=? AND status='pending' ORDER BY updated_at DESC LIMIT 1",
@@ -741,15 +785,16 @@ export async function createFamilyServer(options: {
             if (existing)
               (await db.prepare(
                 "UPDATE proposals SET base_revision=?,version=?,full_zip=?,view_zip=?,updated_at=? WHERE id=?",
-              ).run(base, version, canonical, view, now, id));
+              ).run(revision, version, canonical, view, now, id));
             else
               (await db.prepare(
                 "INSERT INTO proposals VALUES(?,?,?,?,?,?,'pending','',?,?,NULL)",
-              ).run(id, u.id, base, version, canonical, view, now, now));
+              ).run(id, u.id, revision, version, canonical, view, now, now));
             (await audit(u.id, "proposal:" + id + ":" + version));
             (await db.exec("COMMIT"));
             return respond(res, 202, {
-              revision: base,
+              revision,
+              branchPublished: revision > base,
               proposalId: id,
               proposalVersion: version,
             });

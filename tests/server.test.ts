@@ -363,6 +363,37 @@ test("server keluarga menegakkan akun publik privasi revisi dan pencabutan akses
       assert.equal((await req("login",{login:"resetuji",password:"sandi-baru-untuk-reset"})).status,200);
       assert.equal((await req("me",undefined,owner)).status,200);
     });
+    await t.test("jalur resmi memisahkan perubahan langsung dan usulan dalam satu sinkronisasi", async () => {
+      const { user } = await (await req("me", undefined, editor)).json();
+      const link = {id: user.id, branchId: "P"};
+      assert.equal((await req("member-branch", link, editor)).status, 403);
+      assert.equal((await req("member-branch", {...link, branchId:"missing"}, owner)).status, 400);
+      assert.equal((await req("member-branch", link, owner)).status, 200);
+      const snapshot = async () => inspectBackup(new Uint8Array(await (await req("snapshot", undefined, owner)).arrayBuffer()));
+      const draft = (await snapshot()).state;
+      const send = async (revision: number) => req("snapshot", await createBackup(draft, async () => ""), editor, "PUT", {"If-Match": String(revision)});
+      draft.persons.find(p => p.id === "C")!.nickname = "Anak";
+      const direct = await send(4);
+      assert.equal(direct.status, 200);
+      assert.equal((await direct.json()).revision, 5);
+      draft.persons.find(p => p.id === "D")!.nickname = "Cucu";
+      draft.persons.find(p => p.id === "V")!.nickname = "Sepupu";
+      draft.parents.push({id:"baru",parentId:"P",childId:"V",kind:"adoptive",role:""});
+      const result = await send(5);
+      assert.equal(result.status, 202);
+      const pending = await result.json();
+      assert.equal(pending.revision, 6);
+      const published = (await snapshot()).state;
+      assert.equal(published.persons.find(p => p.id === "D")!.nickname, "Cucu");
+      assert.equal(published.persons.find(p => p.id === "V")!.nickname, "");
+      assert.ok(!published.parents.some(p => p.id === "baru"));
+      const review = await (await req("proposals/"+pending.proposalId, undefined, owner)).json();
+      assert.equal(review.changes.length, 2);
+      assert.equal(review.base_revision, 6);
+      assert.equal((await send(5)).status, 409);
+      assert.equal((await req("member-branch", {...link, branchId:null}, owner)).status, 200);
+      assert.equal((await send(6)).status, 202);
+    });
     await t.test(
       "ganti sandi menutup sesi lama dan logout mencabut sesi",
       async () => {

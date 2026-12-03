@@ -13,7 +13,7 @@ import { ProposalPanel } from "./ProposalPanel";
 
 const roles = {
   owner: "Admin / pemilik",
-  editor: "Anggota pengusul",
+  editor: "Anggota keluarga",
   viewer: "Lihat saja",
 };
 const rememberedKey = "silsilah-web-account";
@@ -138,8 +138,7 @@ export default function OnlineGate() {
         />
         {user.role === "editor" && (
           <aside className="draft-banner">
-            Perubahan anggota adalah usulan. Data resmi keluarga diperbarui
-            setelah persetujuan admin.
+            Profil di jalur Anda dapat diperbarui langsung saat sinkron. Perubahan di luar jalur dikirim ke admin.
           </aside>
         )}
         <App readOnly={user.role === "viewer"} />
@@ -231,6 +230,7 @@ function FamilyPanel({
     [error, setError] = useState(""),
     [conflict, setConflict] = useState(false),
     [members, setMembers] = useState<any[]>([]),
+    [profiles, setProfiles] = useState<{id:string; name:string; birth:string}[]>([]),
     [audit, setAudit] = useState<any[]>([]);
   useEffect(() => {
     const open = () => {if(panel.current)panel.current.open=true;window.setTimeout(()=>document.getElementById("bagikan-keluarga")?.scrollIntoView({behavior:"smooth"}),0);};
@@ -296,9 +296,14 @@ function FamilyPanel({
       setBusy(false);
     }
   }
+  const duplicateNames = new Set<string>();
+  for (let i = 1; i < profiles.length; i++) {
+    if (profiles[i].name === profiles[i-1].name) duplicateNames.add(profiles[i].name);
+  }
   async function loadMembers() {
     const r = await api("members");
     setMembers(r.users);
+    setProfiles((r.profiles ?? []).sort((a:{name:string}, b:{name:string}) => a.name.localeCompare(b.name, "id")));
     setAudit(r.audit);
   }
   return (
@@ -326,9 +331,7 @@ function FamilyPanel({
           </p>
           {user.role === "editor" && (
             <p className="proposal-note">
-              Perubahan Anda merupakan usulan. Salinan perangkat dapat berisi
-              perubahan yang belum disetujui. Data resmi keluarga berubah
-              setelah admin menyetujuinya.
+              Admin memilih profil awal jalur Anda. Jalur mencakup profil itu dan seluruh keturunannya. Penghapusan profil dan perubahan data bersama memerlukan persetujuan admin. Jika belum memiliki jalur, semua perubahan menjadi usulan.
             </p>
           )}
           {user.role === "viewer" && (
@@ -398,6 +401,18 @@ function FamilyPanel({
                   </span>
                   {m.role !== "owner" && (
                     <>
+                      {m.role === "editor" && <label>Jalur edit untuk {m.name}
+                        <select disabled={busy} value={m.branch_id ?? ""} onChange={e => {
+                          const branchId = e.target.value || null;
+                          void action(async () => {
+                            await api("member-branch", {id: m.id, branchId});
+                            await loadMembers();
+                          });
+                        }}>
+                          <option value="">Tanpa jalur · semua perubahan diusulkan</option>
+                          {m.branch_id && !profiles.some(p => p.id === m.branch_id) && <option value={m.branch_id}>Profil sudah tidak aktif</option>}
+                          {profiles.map(p => <option key={p.id} value={p.id}>{p.name}{p.birth ? " · " + p.birth : ""}{duplicateNames.has(p.name) ? " · " + p.id : ""}</option>)}
+                        </select></label>}
                       <MemberPassword id={m.id} name={m.name} busy={busy} action={action} />
                       <select
                         aria-label={"Peran " + m.name}
@@ -416,7 +431,7 @@ function FamilyPanel({
                         }}
                       >
                         <option value="viewer">Lihat saja</option>
-                        <option value="editor">Anggota pengusul</option>
+                        <option value="editor">Anggota keluarga</option>
                       </select>
                       <button
                         className="secondary"

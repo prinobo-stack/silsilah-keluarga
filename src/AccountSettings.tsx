@@ -11,7 +11,7 @@ export function AccountSettings({busy,action,refresh}:{busy:boolean;action:Actio
  return <section>
   <label>Tautan keluarga<input value={link} readOnly onFocus={e=>e.target.select()}/></label>
   <button className="secondary full" onClick={()=>{void(async()=>{try{await navigator.clipboard.writeText(`Silakan lihat pohon keluarga di ${link}\nUntuk mengajukan perubahan, masuk menggunakan username dan kata sandi dari admin.`);setMessage('Tautan dan petunjuk berhasil disalin.');}catch{setMessage('Tekan lama kolom tautan, lalu Salin.');}})();}}>Salin tautan keluarga</button>
-  <p>Pengunjung dapat melihat pohon. Akun keluarga dibuat oleh admin dan dapat mengajukan perubahan untuk disetujui admin.</p>
+  <p>Pengunjung dapat melihat pohon. Setelah membuat akun, pilih profil awalnya di daftar akun keluarga. Anggota dapat mengedit profil itu dan keturunannya.</p>
   <form onSubmit={(e:FormEvent<HTMLFormElement>)=>{e.preventDefault();const form=e.currentTarget;const data=Object.fromEntries(new FormData(form));void action(async()=>{await api('members',data);setCreated({login:String(data.login),password:String(data.password)});form.reset();setName('');setLogin('');setLoginEdited(false);setDraftPassword(defaultFamilyPassword());setShow(false);setMessage('Akun keluarga berhasil dibuat. Sampaikan username dan kata sandinya langsung kepada anggota tersebut.');await refresh();});}}>
    <h3>Buat akun keluarga</h3>
    <label>Nama anggota<input name="name" value={name} onChange={e=>{setName(e.target.value);if(!loginEdited)setLogin(defaultFamilyLogin(e.target.value));}} required maxLength={100} disabled={busy}/></label>
