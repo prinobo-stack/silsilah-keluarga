@@ -1,6 +1,7 @@
 import { MemberPassword } from "./AccountSettings";
 import { AccountSettings } from "./AccountSettings";
 import { PublicTree } from "./PublicTree";
+import Landing from "./Landing";
 import { useEffect, useState, useRef, type FormEvent } from "react";
 import { api, ApiError, synchronize, type OnlineUser } from "./online";
 import { setWorkspace, syncSnapshot, forgetWorkspace } from "./storage";
@@ -25,7 +26,8 @@ export default function OnlineGate() {
     [mode, setMode] = useState("login"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  const [guest, setGuest] = useState(!["#masuk", "#bagikan"].includes(window.location.hash));
+  const [guest, setGuest] = useState(window.location.hash === "#pohon-publik");
+  const [landing, setLanding] = useState(!["#masuk", "#bagikan", "#pohon-publik"].includes(window.location.hash));
   function accept(u: OnlineUser) {
     localStorage.removeItem(loggedOutKey);
     setGuest(false);
@@ -60,7 +62,7 @@ export default function OnlineGate() {
         try {
           const status = await api("status");
           setSetup(status.setupRequired);
-          if (status.setupRequired) {setGuest(false);setMode("setup");setError("");}
+          if (status.setupRequired) {setGuest(false);setLanding(false);setMode("setup");setError("");}
         } catch {
           setError(
             "Server belum terhubung. Salinan offline tersedia setelah pernah masuk pada perangkat ini.",
@@ -124,6 +126,7 @@ export default function OnlineGate() {
       </div>
     );
   if (!user && guest) return <PublicTree login={() => setGuest(false)} />;
+  if (!user && landing) return <Landing login={() => setLanding(false)} />;
   if (user)
     return (
       <>
@@ -150,7 +153,8 @@ export default function OnlineGate() {
         <span className="login-tree">♧</span>
         <h1>Silsilah Bersama</h1>
         <p>Pohon keluarga, cerita yang saling terhubung.</p>
-        <button className="secondary" onClick={() => setGuest(true)}>Lihat pohon tanpa login</button>
+        <button className="secondary" onClick={() => setLanding(true)}>Kembali ke beranda</button>
+        <button className="secondary" onClick={() => setGuest(true)}>Lihat pohon yang dibagikan</button>
         <h2>{setup ? "Aktifkan akun admin pertama" : "Masuk akun keluarga"}</h2>
         <form onSubmit={submit}>
           {setup && <>
