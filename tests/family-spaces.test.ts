@@ -1,0 +1,100 @@
+import { once } from "node:events";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createFamilyServer } from "../server/app.ts";
+import { bridgeRequest } from "../server/netlify-bridge.ts";
+import { createBackup, inspectBackup } from "../src/backup.ts";
+import { treeFixture } from "./fixtures/tree.ts";
+
+test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", {skip: !process.env.TEST_SPACES_DATABASE_URL}, async () => {
+  const origin = "http://localhost";
+  const app = await createFamilyServer({
+    database: process.env.TEST_SPACES_DATABASE_URL!,
+    origin, bootstrapToken:"test-activation-only", staticDir:"dist", enableFamilyRegistration:true,
+  });
+  app.listen(0,"127.0.0.1");
+  await once(app,"listening");
+  type Session = { cookie:string; id:string; familyCode?:string; platformAdmin?:boolean };
+  const request = (path:string,data?:unknown, who?:Session, method?:string) => {
+    const upload=data instanceof Uint8Array;
+    return bridgeRequest(new Request(origin+"/api/"+path,{
+      method:method || (data===undefined?"GET":"POST"),
+      headers:{Origin:origin,...who?{Cookie:who.cookie,"X-Silsilah-Account":who.id}:{},...data===undefined?{}:{"Content-Type":upload?"application/zip":"application/json"}},
+      body:data===undefined?undefined:upload?Buffer.from(data):JSON.stringify(data),
+    }),"203.0.113.12",app.handleRequest);
+  };
+  async function account(r:Response, status:number):Promise<Session> {
+    const raw=await r.json();
+    assert.equal(r.status,status,JSON.stringify(raw));
+    assert.match(r.headers.get("set-cookie")!,/HttpOnly/);
+    const {id,familyCode,platformAdmin}=raw.user;
+    return {cookie:r.headers.get("set-cookie")!.split(";")[0],id,familyCode,platformAdmin};
+  }
+  async function write(owner:Session, personName:string) {
+    const sample=treeFixture();
+    sample.persons[0].name=personName;
+    const zip=await createBackup(sample,async()=>"");
+    const result=await request("snapshot?baseRevision=0",zip,owner,"PUT");
+    assert.equal(result.status,200,await result.text());
+  }
+  async function read(owner:Session) {
+    const r=await request("snapshot",undefined,owner);
+    assert.equal(r.status,200);
+    return (await inspectBackup(new Uint8Array(await r.arrayBuffer()))).state.persons.map(p=>p.name);
+  }
+  try{
+    const pass="kata-sandi-data-uji-saja";
+    assert.equal((await (await request("status")).json()).registrationOpen,false);
+    const legacy=await account(await request("setup",{name:"Pemilik Lama",login:"admin",password:pass,code:"test-activation-only"}),201);
+    await write(legacy,"Profil-Lama-Fiktif");
+    assert.equal((await (await request("status")).json()).registrationOpen,true);
+    const a=await account(await request("register-family",{name:"Admin Mawar",familyName:"Ruang Mawar",login:"admin",password:pass}),201);
+    const b=await account(await request("register-family",{name:"Admin Melati",familyName:"Ruang Melati",login:"admin",password:"kata-sandi-melati-uji"}),201);
+    assert.notEqual(a.familyCode,b.familyCode);
+    assert.notEqual(a.id,b.id);
+    assert.equal(a.platformAdmin,undefined);
+    await write(a,"Profil-Mawar-Fiktif");
+    await write(b,"Profil-Melati-Fiktif");
+    assert.ok((await read(a)).includes("Profil-Mawar-Fiktif"));
+    assert.ok(!(await read(a)).includes("Profil-Melati-Fiktif"));
+    assert.ok((await read(b)).includes("Profil-Melati-Fiktif"));
+    assert.ok(!(await read(b)).includes("Profil-Mawar-Fiktif"));
+    assert.ok((await read(legacy)).includes("Profil-Lama-Fiktif"));
+    assert.ok(!(await read(legacy)).includes("Profil-Mawar-Fiktif"));
+    assert.equal((await request("snapshot")).status,401);
+    assert.equal((await request("snapshot",undefined,{...a,cookie:b.cookie})).status,401);
+    assert.equal((await request("snapshot",undefined,{...legacy,cookie:a.cookie})).status,401);
+    assert.equal((await request("public/snapshot",undefined,a)).status,403);
+    const publicLegacy=await request("public/snapshot");
+    assert.equal(publicLegacy.status,200);
+    const names=(await inspectBackup(new Uint8Array(await publicLegacy.arrayBuffer()))).state.persons.map(p=>p.name);
+    assert.ok(!names.includes("Profil-Mawar-Fiktif") && !names.includes("Profil-Melati-Fiktif"));
+    assert.equal((await request("privacy",{enabled:true,nicknames:true,photos:true},a)).status,403);
+    assert.equal((await request("platform/families",undefined,a)).status,403);
+    assert.equal((await request("platform/families")).status,401);
+    const directory=await (await request("platform/families",undefined,legacy)).json();
+    assert.equal(directory.rows.length,2);
+    assert.deepEqual(directory.rows.map((row:Record<string,unknown>)=>Object.keys(row).sort()),Array(2).fill(["code","created_at","name","owner_name"]));
+    assert.ok(!JSON.stringify(directory).includes("Profil-"));
+    const modern=await account(await request("login",{familyCode:a.familyCode,login:"admin",password:pass}),200);
+    assert.equal(modern.id,a.id);
+    const old=await account(await request("login",{login:"admin",password:pass}),200);
+    assert.equal(old.id,legacy.id);
+    assert.equal(old.platformAdmin,true);
+    assert.equal((await request("login",{familyCode:b.familyCode,login:"admin",password:pass})).status,401);
+    const invitation=await request("invites",{},a);
+    assert.equal(invitation.status,201);
+    const {code}=await invitation.json();
+    const join={familyCode:a.familyCode,code,name:"Anggota Uji",login:"anggota-uji",password:pass};
+    assert.equal((await request("join-family",{...join,familyCode:b.familyCode})).status,400);
+    const editor=await account(await request("join-family",join),201);
+    assert.equal(editor.familyCode,a.familyCode);
+    assert.ok((await read(editor)).includes("Profil-Mawar-Fiktif"));
+    assert.equal((await request("invites",{},editor)).status,403);
+    assert.equal((await request("join-family",{...join,login:"anggota-lain"})).status,400);
+    assert.equal((await request("logout",{},editor)).status,200);
+    assert.equal((await request("snapshot",undefined,editor)).status,401);
+  }finally{
+    await new Promise<void>((resolve,reject)=>app.close(e=>e?reject(e):resolve()));
+  }
+});

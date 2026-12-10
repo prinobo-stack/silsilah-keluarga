@@ -13,7 +13,7 @@ function Mark() {
   </svg>;
 }
 
-export default function Landing({ login }: { login: () => void }) {
+export default function Landing({ login, enroll }: { login: () => void; enroll?: (choice: Choice) => void }) {
   const [selected, setSelected] = useState<number[]>([3, 4]);
   const [choice, setChoice] = useState<Choice>("create");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -24,6 +24,7 @@ export default function Landing({ login }: { login: () => void }) {
       : current.length === 2 ? [index] : [...current, index]);
   }
   function explain(next: Choice) {
+    if(enroll){enroll(next);return;}
     setChoice(next);
     dialog.current?.showModal();
   }

@@ -12,7 +12,9 @@ export default async function(request: Request, context: {ip: string}) {
       if (!database || !origin || !bootstrapToken || bootstrapToken.length < 32) {
         return Response.json({error:'Konfigurasi DATABASE_URL, BOOTSTRAP_TOKEN, atau PUBLIC_ORIGIN belum lengkap.'}, {status:503,headers:{'Cache-Control':'no-store'}});
       }
-      runtime = createFamilyServer({database, bootstrapToken, origin, staticDir:'dist'});
+      const registration = process.env.FAMILY_REGISTRATION_ENABLED ??
+        (new URL(origin).origin === 'https://yaabaniina.netlify.app' ? 'true' : 'false');
+      runtime = createFamilyServer({database, bootstrapToken, origin, enableFamilyRegistration:registration==='true', staticDir:'dist'});
       runtime.catch(() => {runtime = undefined;});
     }
     const server = await runtime;

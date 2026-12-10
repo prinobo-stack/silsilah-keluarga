@@ -7,6 +7,8 @@ export interface OnlineUser {
   name: string;
   login: string;
   role: "owner" | "editor" | "viewer";
+  familyCode?: string;
+  platformAdmin?: boolean;
 }
 export class ApiError extends Error {
   constructor(
@@ -16,6 +18,9 @@ export class ApiError extends Error {
     super(message);
   }
 }
+let activeAccount: string | undefined;
+export function setApiAccount(id?: string) { activeAccount=id; }
+const accountHeaders = (): Record<string,string> => activeAccount ? {"X-Silsilah-Account":activeAccount} : {};
 export async function api(path: string, data?: unknown): Promise<any> {
   const res = await fetch("/api/" + path, {
     credentials: "same-origin",
@@ -24,9 +29,10 @@ export async function api(path: string, data?: unknown): Promise<any> {
       ? {}
       : {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+
           body: JSON.stringify(data),
         }),
+    headers: {...accountHeaders(), ...(data === undefined ? {} : {"Content-Type":"application/json"})},
     signal: AbortSignal.timeout(30000),
   });
   if (!res.headers.get("content-type")?.includes("application/json"))
@@ -37,20 +43,29 @@ export async function api(path: string, data?: unknown): Promise<any> {
   return value;
 }
 let pending: Promise<string> | undefined;
+export async function waitForSync() { await pending?.catch(()=>{}); }
 export function synchronize(forcePull = false): Promise<string> {
   return (pending ??= sync(forcePull).finally(() => {
     pending = undefined;
   }));
 }
 async function sync(forcePull: boolean): Promise<string> {
+  const pinned = activeAccount;
+  const verifyAccount = () => {
+    if(pinned !== activeAccount) throw new ApiError(401,"Akun berubah selama sinkronisasi.");
+  };
+
   const local = await syncSnapshot();
+  verifyAccount();
   const remote = await api("revision");
+  verifyAccount();
   let revision = remote.revision;
   if (!Number.isSafeInteger(revision) || revision < 0)
     throw Error("Revisi server tidak valid.");
   let approvedPull = false;
   if (local.meta.pendingId && !forcePull) {
     const p = await api("proposals/" + local.meta.pendingId + "/status");
+    verifyAccount();
     if (p.status === "rejected")
       throw new ApiError(
         409,
@@ -94,8 +109,10 @@ async function sync(forcePull: boolean): Promise<string> {
   }
   if (forcePull || !local.meta.dirty) {
     if (forcePull || approvedPull || revision !== local.meta.revision) {
+      verifyAccount();
       const response = await fetch("/api/snapshot", {
         cache: "no-store",
+        headers:accountHeaders(),
         credentials: "same-origin",
         signal: AbortSignal.timeout(60000),
       });
@@ -114,6 +131,7 @@ async function sync(forcePull: boolean): Promise<string> {
       );
       if (document.querySelector('[role="dialog"]'))
         throw Error("Tutup formulir dahulu sebelum mengambil pembaruan.");
+      verifyAccount();
       await completeSync(revision, local.meta.generation, {
         state: prepared.state,
         files: prepared.files,
@@ -130,12 +148,14 @@ async function sync(forcePull: boolean): Promise<string> {
   const bytes = await createBackup(local.state, async (id) =>
     getMedia(local.state.media.find((m) => m.id === id)!),
   );
+  verifyAccount();
   const sent = await fetch("/api/snapshot?baseRevision=" + encodeURIComponent(String(revision)), {
     method: "PUT",
     credentials: "same-origin",
     headers: {
       "Content-Type": "application/zip",
       "If-Match": String(revision),
+      ...accountHeaders(),
     },
     body: new Blob([new Uint8Array(bytes).buffer]),
     signal: AbortSignal.timeout(60000),
@@ -143,6 +163,7 @@ async function sync(forcePull: boolean): Promise<string> {
   const result = await sent.json();
   if (!sent.ok)
     throw new ApiError(sent.status, result.error ?? "Sinkronisasi gagal.");
+  verifyAccount();
   await completeSync(
     result.revision,
     local.meta.generation,

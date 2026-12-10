@@ -1,10 +1,21 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import pg from 'pg';
+import { familySchema } from "./family-space.ts";
 const { Pool } = pg;
 /** One client per API request; a database-wide lock preserves legacy revision transactions across instances. */
 export class PostgresDatabase {
   private pool: pg.Pool;
   private context = new AsyncLocalStorage<pg.PoolClient>();
+  private family = new AsyncLocalStorage<string>();
+  familyCode() { return this.family.getStore(); }
+  inFamily<T>(code: string, fn:()=>Promise<T>) {
+    familySchema(code);
+    return this.family.run(code, fn);
+  }
+  private qualify(sql: string) {
+    const code = this.familyCode();
+    return sql.replace(/__space__\./g, code ? familySchema(code) + "." : '"public".');
+  }
   constructor(url: string) {
     if (!/^postgres(ql)?:\/\//.test(url)) throw Error('DATABASE_URL wajib diisi dengan koneksi PostgreSQL Neon.');
     this.pool = new Pool({connectionString:url,max:4,connectionTimeoutMillis:15000,idleTimeoutMillis:30000});
@@ -24,11 +35,11 @@ export class PostgresDatabase {
     }
   }
   async exec(sql:string) {
-    const query=sql==='BEGIN IMMEDIATE'?'BEGIN':sql;
+    const query=sql==='BEGIN IMMEDIATE'?'BEGIN':this.qualify(sql);
     return (this.context.getStore() ?? this.pool).query(query);
   }
   prepare(sql:string) {
-    let i=0; const query=sql.replace(/\?/g,()=>`$${++i}`);
+    let i=0; const query=this.qualify(sql).replace(/\?/g,()=>`$${++i}`);
     const execute=async(args:unknown[]) => (this.context.getStore() ?? this.pool).query(query,args.map(v=>v instanceof Uint8Array?Buffer.from(v):v));
     return {
       get:async(...args:unknown[]) => (await execute(args)).rows[0],

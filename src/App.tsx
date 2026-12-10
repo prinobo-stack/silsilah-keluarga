@@ -1145,7 +1145,7 @@ function PinEditor({ close, done }: { close: () => void; done: () => void }) {
     </Dialog>
   );
 }
-export default function App({ readOnly = false, publicView = false }: { readOnly?: boolean; publicView?: boolean } = {}) {
+export default function App({ readOnly = false, publicView = false, privateFamily = false }: { readOnly?: boolean; publicView?: boolean; privateFamily?:boolean } = {}) {
   const [memberSex,setMemberSex] = useState("all");
   const [memberPlace,setMemberPlace] = useState("");
   const [memberAddress,setMemberAddress] = useState("");
@@ -2871,7 +2871,7 @@ export default function App({ readOnly = false, publicView = false }: { readOnly
         {page === "familyProfile" && !publicView && <FamilyProfile state={state} photos={photos} onPhoto={onPhoto} commit={commit} readOnly={readOnly} />}
         {page === "timeline" && !publicView && <FamilyTimeline state={state} openPerson={openPerson} />}
         {page === "book" && !publicView && <FamilyBook state={state} photos={photos} />}
-        {page === "privacy" && !publicView && <PrivacySettings />}
+        {page === "privacy" && !publicView && !privateFamily && <PrivacySettings />}
         {page === "history" && !publicView && <History />}
         {page === "stats" && !publicView && <FamilyStats state={state} initialCategory={statsCategory} openPerson={openPerson} />}
         {page === "agenda" && !publicView && <Agenda state={state} commit={commit} readOnly={readOnly} openPerson={openPerson} />}
@@ -2882,7 +2882,7 @@ export default function App({ readOnly = false, publicView = false }: { readOnly
             <AppearanceSettings appearance={appearance} />
             <section className="card"><SettingRow icon={<BookHeart />} title="Profil keluarga besar" text="Sejarah, asal-usul, tokoh pendahulu, dan sampul" onClick={() => setPage("familyProfile")} /><SettingRow icon={<CalendarDays />} title="Linimasa keluarga" text="Urutan kelahiran, pernikahan, wafat, dan peristiwa keluarga" onClick={() => setPage("timeline")} /></section>
             <section className="card"><SettingRow icon={<BookHeart />} title="Buku keluarga" text="Baca buku keluarga di aplikasi atau unduh PDF" onClick={() => setPage("book")} /></section>
-            <section className="card"><SettingRow icon={<ShieldCheck />} title="Privasi pengunjung" text="Atur foto, nama panggilan, dan akses publik · khusus admin" onClick={() => setPage("privacy")} /></section>
+            {!privateFamily && <section className="card"><SettingRow icon={<ShieldCheck />} title="Privasi pengunjung" text="Atur foto, nama panggilan, dan akses publik · khusus admin" onClick={() => setPage("privacy")} /></section>}
             <section className="card"><SettingRow icon={<ShieldCheck />} title="Riwayat perubahan" text="Catatan server tentang revisi, usulan, dan akun · khusus admin" onClick={() => setPage("history")} /></section>
             <section className="card"><SettingRow icon={<Users />} title="Statistik keluarga" text="Ringkasan anggota, usia, dan kelengkapan data" onClick={() => {setStatsCategory("all");setPage("stats");}} /></section>
             <section className="card"><SettingRow icon={<CalendarDays />} title="Agenda keluarga" text="Ulang tahun, pernikahan, dan acara keluarga" onClick={() => setPage("agenda")} /></section>
@@ -2895,7 +2895,7 @@ export default function App({ readOnly = false, publicView = false }: { readOnly
               <div className="deceased-preview" style={{backgroundColor: deceasedColor}}>Contoh anggota · Sudah wafat</div>
               <button type="button" className="secondary" onClick={() => changeDeceasedColor("#fce4ec")}>Kembalikan merah muda</button>
             </section>
-            <section className="card"><SettingRow icon={<Users />} title="Bagikan tautan keluarga" text="Tautan untuk pengunjung dan anggota keluarga" onClick={() => { window.dispatchEvent(new Event("family-share-open")); }} /></section>
+            <section className="card"><SettingRow icon={<Users />} title="Bagikan tautan keluarga" text={privateFamily ? "Kelola undangan dan akun keluarga" : "Tautan untuk pengunjung dan anggota keluarga"} onClick={() => { window.dispatchEvent(new Event("family-share-open")); }} /></section>
             <section className="card">
               <h2>Identitas keluarga</h2>
               <form

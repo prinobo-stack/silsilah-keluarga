@@ -3,7 +3,7 @@ import { AccountSettings } from "./AccountSettings";
 import { PublicTree } from "./PublicTree";
 import Landing from "./Landing";
 import { useEffect, useState, useRef, type FormEvent } from "react";
-import { api, ApiError, synchronize, type OnlineUser } from "./online";
+import { api, ApiError, setApiAccount, synchronize, waitForSync, type OnlineUser } from "./online";
 import { setWorkspace, syncSnapshot, forgetWorkspace } from "./storage";
 import App from "./App";
 import {
@@ -25,12 +25,15 @@ export default function OnlineGate() {
     [setup, setSetup] = useState(false),
     [mode, setMode] = useState("login"),
     [error, setError] = useState(""),
+    [registration, setRegistration] = useState(false),
+    [justEnrolled, setJustEnrolled] = useState(false),
     [busy, setBusy] = useState(false);
   const [guest, setGuest] = useState(window.location.hash === "#pohon-publik");
   const [landing, setLanding] = useState(!["#masuk", "#bagikan", "#pohon-publik"].includes(window.location.hash));
   function accept(u: OnlineUser) {
     localStorage.removeItem(loggedOutKey);
     setGuest(false);
+    setApiAccount(u.id);
     setError("");
     setWorkspace(u.id + "-" + u.role, u.role);
     setUser(u);
@@ -38,6 +41,8 @@ export default function OnlineGate() {
   }
   useEffect(() => {
     void (async () => {
+      const checkStatus = api("status").catch(()=>null);
+      void checkStatus.then(status=>setRegistration(status?.registrationOpen === true));
       // If logout happened while offline, don't silently restore the cached
       // HttpOnly session when this page is opened again on the same device.
       if (localStorage.getItem(loggedOutKey) === "1") {
@@ -60,7 +65,8 @@ export default function OnlineGate() {
           }
         } else localStorage.removeItem(rememberedKey);
         try {
-          const status = await api("status");
+          const status=await checkStatus;
+          if(!status) throw Error("Server belum terhubung.");
           setSetup(status.setupRequired);
           if (status.setupRequired) {setGuest(false);setLanding(false);setMode("setup");setError("");}
         } catch {
@@ -79,6 +85,9 @@ export default function OnlineGate() {
     setError("");
     const d = new FormData(e.currentTarget);
     try {
+      if ((mode === "register-family" || mode === "join-family") && d.get("password") !== d.get("passwordConfirmation"))
+        throw Error("Konfirmasi kata sandi belum sama.");
+      d.delete("passwordConfirmation");
       const result = await api(mode, Object.fromEntries(d.entries()));
       const previous = JSON.parse(
         localStorage.getItem(rememberedKey) ?? "null",
@@ -87,6 +96,7 @@ export default function OnlineGate() {
       if (previous?.id === result.user.id && previous.role !== result.user.role)
         await forgetWorkspace();
       accept(result.user);
+      setJustEnrolled(mode==="register-family" || mode==="join-family");
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -94,6 +104,7 @@ export default function OnlineGate() {
     }
   }
   async function logout() {
+    await waitForSync();
     const s = await syncSnapshot();
     if (
       s.meta.dirty &&
@@ -115,6 +126,8 @@ export default function OnlineGate() {
       : "Anda sudah keluar dari perangkat ini. Server belum terjangkau, jadi sesi server akan ditutup saat Anda tersambung kembali dan keluar lagi.");
     if (!serverLogout) localStorage.setItem(loggedOutKey, "1");
     localStorage.removeItem(rememberedKey);
+    setApiAccount();
+    setJustEnrolled(false);
     setUser(null);
     setMode("login");
   }
@@ -126,15 +139,23 @@ export default function OnlineGate() {
       </div>
     );
   if (!user && guest) return <PublicTree login={() => setGuest(false)} />;
-  if (!user && landing) return <Landing login={() => setLanding(false)} />;
+  if (!user && landing) return <Landing login={() => {setMode("login");setLanding(false);}} enroll={registration ? choice=>{
+    setError("");setMode(choice==="create"?"register-family":"join-family");setLanding(false);
+  } : undefined} />;
   if (user)
     return (
       <>
+        {justEnrolled && user.familyCode && <aside className="draft-banner" role="status">
+          <strong>Ruang keluarga siap. Simpan kode keluarga: {user.familyCode}</strong>
+          <p>Gunakan kode ini bersama nama akun dan kata sandi saat masuk lagi.</p>
+          <button className="secondary" onClick={()=>setJustEnrolled(false)}>Sudah saya simpan</button>
+        </aside>}
         <FamilyPanel
           user={user}
           logout={logout}
           onExpired={() => {
             localStorage.removeItem(rememberedKey);
+            setApiAccount();
             setUser(null);
             setError("Sesi berakhir atau akses berubah. Masuk kembali.");
           }}
@@ -144,9 +165,10 @@ export default function OnlineGate() {
             Profil di jalur Anda dapat diperbarui langsung saat sinkron. Perubahan di luar jalur dikirim ke admin.
           </aside>
         )}
-        <App readOnly={user.role === "viewer"} />
+        <App readOnly={user.role === "viewer"} privateFamily={Boolean(user.familyCode)} />
       </>
     );
+  const enrolling=mode==="register-family" || mode==="join-family";
   return (
     <main className="login-page">
       <section className="card login-card">
@@ -154,14 +176,20 @@ export default function OnlineGate() {
         <h1>Silsilah Bersama</h1>
         <p>Pohon keluarga, cerita yang saling terhubung.</p>
         <button className="secondary" onClick={() => setLanding(true)}>Kembali ke beranda</button>
-        <button className="secondary" onClick={() => setGuest(true)}>Lihat pohon yang dibagikan</button>
-        <h2>{setup ? "Aktifkan akun admin pertama" : "Masuk akun keluarga"}</h2>
+        {!enrolling && <button className="secondary" onClick={() => setGuest(true)}>Lihat pohon yang dibagikan</button>}
+        <h2>{setup ? "Aktifkan akun admin pertama" : mode==="register-family" ? "Buat Silsilah Keluarga" : mode==="join-family" ? "Gabung lewat Undangan" : "Masuk akun keluarga"}</h2>
         <form onSubmit={submit}>
           {setup && <>
             <label>Nama lengkap<input name="name" required maxLength={100} autoComplete="name" /></label>
             <label>Token aktivasi server<input name="code" type="password" required minLength={32} autoComplete="off" spellCheck={false} /></label>
             <p className="muted">Masukkan BOOTSTRAP_TOKEN yang disimpan di Netlify. Token hanya digunakan untuk mengaktifkan admin pertama.</p>
           </>}
+          {enrolling && <label>Nama lengkap<input name="name" required maxLength={100} autoComplete="name" /></label>}
+          {mode==="register-family" && <label>Nama keluarga<input name="familyName" required maxLength={100} placeholder="Contoh: Keluarga Hasan" /></label>}
+          {(mode==="join-family" || mode==="login") && <label>Kode keluarga {mode==="login" && "(kosongkan untuk akun Yaabaniina lama)"}
+            <input name="familyCode" pattern="[A-Fa-f0-9]{12}" maxLength={12} required={mode==="join-family"} spellCheck={false} autoCapitalize="none" />
+          </label>}
+          {mode==="join-family" && <label>Kode undangan<input name="code" required maxLength={43} autoCapitalize="none" spellCheck={false} /></label>}
           <label>
             Nama akun
             <input
@@ -188,6 +216,7 @@ export default function OnlineGate() {
             />
             <small>Minimal 12 karakter.</small>
           </label>
+          {enrolling && <label>Ulangi kata sandi<input name="passwordConfirmation" type="password" autoComplete="new-password" minLength={12} maxLength={128} required /></label>}
           {error && (
             <p role="alert" className="error-text">
               {error}
@@ -198,12 +227,11 @@ export default function OnlineGate() {
               ? "Memproses…"
               : mode === "login"
                 ? "Masuk sekarang"
-                : "Aktifkan admin"}
+                : mode==="register-family" ? "Buat keluarga" : mode==="join-family" ? "Gabung keluarga" : "Aktifkan admin"}
           </button>
         </form>
         <p className="muted">
-          Akun keluarga dibuat oleh admin. Salinan offline tersimpan di
-          browser masing-masing akun.
+          {enrolling ? "Pohon keluarga baru hanya dapat dilihat oleh akun yang diberi akses." : "Gunakan kode keluarga jika akun dibuat di ruang keluarga baru."}
         </p>
       </section>
     </main>
@@ -236,6 +264,9 @@ function FamilyPanel({
     [members, setMembers] = useState<any[]>([]),
     [profiles, setProfiles] = useState<{id:string; name:string; birth:string}[]>([]),
     [audit, setAudit] = useState<any[]>([]);
+  const [invite,setInvite]=useState<string>("");
+  const [directory,setDirectory]=useState<{rows:{name:string;owner_name:string;code:string}[];next:number|null}|null>(null);
+  async function loadDirectory(offset=0) {setDirectory(await api("platform/families?offset="+offset));}
   useEffect(() => {
     const open = () => {if(panel.current)panel.current.open=true;window.setTimeout(()=>document.getElementById("bagikan-keluarga")?.scrollIntoView({behavior:"smooth"}),0);};
     window.addEventListener("family-share-open",open);
@@ -389,9 +420,19 @@ function FamilyPanel({
               </button>
             </div>
           )}
+          {user.familyCode && <p className="muted">Ruang privat · Kode keluarga: <strong>{user.familyCode}</strong>. Simpan kode ini untuk masuk kembali.</p>}
+          {user.platformAdmin && <section>
+            <h2>Super Admin · Daftar keluarga</h2>
+            <p className="muted">Daftar ruang dan adminnya saja. Isi pohon dan foto keluarga tidak ditampilkan.</p>
+            <button className="secondary" disabled={busy} onClick={()=>void action(()=>loadDirectory())}>Lihat daftar keluarga</button>
+            {directory && (directory.rows.length ? <ul>{directory.rows.map(f=><li key={f.code}><strong>{f.name}</strong> · Admin: {f.owner_name} · {f.code}</li>)}</ul> : <p>Belum ada keluarga baru.</p>)}
+            {directory?.next != null && <button className="secondary" disabled={busy} onClick={()=>void action(()=>loadDirectory(directory.next!))}>Halaman berikutnya</button>}
+          </section>}
           {user.role === "owner" && (
             <section>
               <h2 id="bagikan-keluarga">Akun dan tautan keluarga</h2>
+              {user.familyCode && <><button className="secondary" disabled={busy} onClick={()=>void action(async()=>setInvite((await api("invites",{})).code))}>Buat kode undangan</button>
+                {invite && <p>Bagikan kode keluarga <strong>{user.familyCode}</strong> dan kode undangan <input aria-label="Kode undangan" readOnly value={invite} onFocus={e=>e.currentTarget.select()} /> hanya kepada penerima. Berlaku 24 jam dan satu kali pakai.</p>}</>}
               <AccountSettings busy={busy} action={action} refresh={loadMembers} />
               <button className="secondary full" disabled={busy} onClick={() => void action(loadMembers)}>Lihat akun keluarga</button>
               {members.map((m) => (

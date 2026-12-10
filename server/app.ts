@@ -8,6 +8,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { PostgresDatabase } from "./postgres.ts";
+import { familySchema, familySession, isFamilyCode, newFamilyCode } from "./family-space.ts";
 import {
   randomBytes,
   createHash,
@@ -95,6 +96,7 @@ async function json(req: IncomingMessage) {
     fail(400, "JSON tidak valid.");
   }
 }
+const dHasFamilyCode = (data: { familyCode?: unknown }) => typeof data.familyCode === "string" && data.familyCode.trim() !== "";
 const publicUser = (u: User) => ({
   id: u.id,
   name: u.name,
@@ -145,74 +147,95 @@ export async function createFamilyServer(options: {
   origin: string;
   bootstrapToken: string;
   staticDir: string;
+  enableFamilyRegistration?: boolean;
 }) {
   const origin = new URL(options.origin);
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname);
   if (origin.protocol !== "https:" && !(local && origin.protocol === "http:"))
     throw Error("PUBLIC_ORIGIN wajib HTTPS; HTTP hanya untuk localhost.");
   const db = new PostgresDatabase(options.database);
-  (await db.exec(`
-    CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE, name TEXT NOT NULL, salt TEXT NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','editor','viewer')), active INTEGER NOT NULL DEFAULT 1);
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS branch_id TEXT;
-    CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires BIGINT NOT NULL);
-    CREATE TABLE IF NOT EXISTS invites(code_hash TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('editor','viewer')), expires BIGINT NOT NULL, used_by TEXT REFERENCES users(id), created_by TEXT NOT NULL REFERENCES users(id));
-    CREATE TABLE IF NOT EXISTS family(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, full_zip BYTEA NOT NULL, view_zip BYTEA NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL REFERENCES users(id));
-    CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY,actor TEXT NOT NULL REFERENCES users(id),base_revision INTEGER NOT NULL,version INTEGER NOT NULL,full_zip BYTEA NOT NULL,view_zip BYTEA NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected')),note TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,published_revision INTEGER);
-    CREATE TABLE IF NOT EXISTS public_privacy(id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS proposal_revisions(proposal_id TEXT NOT NULL,version INTEGER NOT NULL,full_zip BYTEA NOT NULL,base_revision INTEGER NOT NULL,PRIMARY KEY(proposal_id,version));
-    CREATE TABLE IF NOT EXISTS audit(id BIGSERIAL PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS login_limits(key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires BIGINT NOT NULL);
-  `));
+  const initTables = () => db.exec(`
+    CREATE TABLE IF NOT EXISTS __space__.users(id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE, name TEXT NOT NULL, salt TEXT NOT NULL, password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','editor','viewer')), active INTEGER NOT NULL DEFAULT 1);
+    ALTER TABLE __space__.users ADD COLUMN IF NOT EXISTS branch_id TEXT;
+    CREATE TABLE IF NOT EXISTS __space__.sessions(token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES __space__.users(id), expires BIGINT NOT NULL);
+    CREATE TABLE IF NOT EXISTS __space__.invites(code_hash TEXT PRIMARY KEY, role TEXT NOT NULL CHECK(role IN ('editor','viewer')), expires BIGINT NOT NULL, used_by TEXT REFERENCES __space__.users(id), created_by TEXT NOT NULL REFERENCES __space__.users(id));
+    CREATE TABLE IF NOT EXISTS __space__.family(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, full_zip BYTEA NOT NULL, view_zip BYTEA NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL REFERENCES __space__.users(id));
+    CREATE TABLE IF NOT EXISTS __space__.proposals(id TEXT PRIMARY KEY,actor TEXT NOT NULL REFERENCES __space__.users(id),base_revision INTEGER NOT NULL,version INTEGER NOT NULL,full_zip BYTEA NOT NULL,view_zip BYTEA NOT NULL,status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected')),note TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,published_revision INTEGER);
+    CREATE TABLE IF NOT EXISTS __space__.public_privacy(id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS __space__.proposal_revisions(proposal_id TEXT NOT NULL,version INTEGER NOT NULL,full_zip BYTEA NOT NULL,base_revision INTEGER NOT NULL,PRIMARY KEY(proposal_id,version));
+    CREATE TABLE IF NOT EXISTS __space__.audit(id BIGSERIAL PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, at TEXT NOT NULL);
+  `);
+  await initTables();
+  await db.exec("CREATE TABLE IF NOT EXISTS public.login_limits(key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires BIGINT NOT NULL)");
+  let directoryReady: Promise<unknown> | undefined;
+  const initDirectory = () => directoryReady ??= db.exec(`CREATE TABLE IF NOT EXISTS public.silsilah_spaces(
+    code TEXT PRIMARY KEY CHECK (code ~ '^[a-f0-9]{12}$'), name TEXT NOT NULL,
+    owner_name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`).catch(e=>{ directoryReady=undefined; throw e; });
+  // Optional registration starts only on an already-initialized installation.
+  const registrationOpen = async () => options.enableFamilyRegistration === true &&
+    Boolean(await db.prepare("SELECT 1 FROM public.users WHERE role='owner' AND active=1 AND has_database_privilege(current_database(),'CREATE') LIMIT 1").get());
   const audit = async (actor: string, action: string) =>
     (await db
-      .prepare("INSERT INTO audit(actor,action,at) VALUES(?,?,?)")
+      .prepare("INSERT INTO __space__.audit(actor,action,at) VALUES(?,?,?)")
       .run(actor, action, new Date().toISOString()));
   const cookie = (token: string, age = 604800) =>
     `family_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${origin.protocol === "https:" ? "; Secure" : ""}`;
   const session = async (req: IncomingMessage) => {
-    const token = /(?:^|;\s*)family_session=([a-zA-Z0-9_-]+)/.exec(
-      req.headers.cookie ?? "",
-    )?.[1];
-    if (!token) return undefined;
+    const selected = familySession(req.headers.cookie ?? "");
+    if (!selected || selected.code !== db.familyCode()) return undefined;
+    const token = selected.token;
     return (await db
       .prepare(
-        "SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.active=1",
+        "SELECT u.* FROM __space__.users u JOIN __space__.sessions s ON s.user_id=u.id WHERE s.token_hash=? AND s.expires>? AND u.active=1",
       )
       .get(hash(token), Date.now())) as unknown as User | undefined;
   };
   async function auth(req: IncomingMessage, role?: "owner" | "write") {
     const u = (await session(req));
     if (!u) fail(401, "Masuk dahulu. Sesi mungkin sudah berakhir.");
+    const expected = req.headers["x-silsilah-account"];
+    if ((expected !== undefined && expected !== u.id) ||
+        (db.familyCode() && req.url?.split("?")[0] !== "/api/me" && expected !== u.id))
+      fail(401, "Akun di tab ini berubah. Muat ulang halaman sebelum melanjutkan.");
     if (role === "owner" && u!.role !== "owner")
       fail(403, "Hanya pemilik yang dapat mengelola akses.");
     if (role === "write" && u!.role === "viewer")
       fail(403, "Akun ini hanya boleh melihat.");
     return u!;
   }
-  async function issueSession(res: ServerResponse, id: string) {
+  async function storeSession(id: string) {
     const token = secret();
-    (await db.prepare("DELETE FROM sessions WHERE expires<?").run(Date.now()));
-    (await db.prepare("INSERT INTO sessions VALUES(?,?,?)").run(
+    (await db.prepare("DELETE FROM __space__.sessions WHERE expires<?").run(Date.now()));
+    (await db.prepare("INSERT INTO __space__.sessions VALUES(?,?,?)").run(
       hash(token),
       id,
       Date.now() + 7 * 86400000,
     ));
-    res.setHeader("Set-Cookie", cookie(token));
+    return cookie(db.familyCode() ? db.familyCode() + "." + token : token);
   }
-  async function rate(req: IncomingMessage) {
+  async function issueSession(res: ServerResponse, id: string) {
+    res.setHeader("Set-Cookie",await storeSession(id));
+  }
+  async function rate(req: IncomingMessage, enrollment = false) {
     // Do not trust forwarded IP headers from arbitrary clients.
-    const key = hash(req.socket.remoteAddress ?? "unknown");
+    const key = hash((enrollment ? "enrollment:" : "") + (req.socket.remoteAddress ?? "unknown"));
     const now = Date.now();
-    (await db.prepare("DELETE FROM login_limits WHERE expires<?").run(now));
+    (await db.prepare("DELETE FROM public.login_limits WHERE expires<?").run(now));
     (await db.prepare(
-      "INSERT INTO login_limits VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=login_limits.attempts+1",
-    ).run(key, now + 900000));
+      "INSERT INTO public.login_limits VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET attempts=login_limits.attempts+1",
+    ).run(key, now + (enrollment ? 86400000 : 900000)));
     const row = (await db
-      .prepare("SELECT attempts FROM login_limits WHERE key=?")
+      .prepare("SELECT attempts FROM public.login_limits WHERE key=?")
       .get(key)) as { attempts: number };
+    if (enrollment && row.attempts > 3) fail(429,"Batas pembuatan keluarga tercapai. Coba lagi besok.");
     if (row.attempts > 60)
       fail(429, "Terlalu banyak percobaan. Coba lagi dalam 15 menit.");
   }
+  const accountView = (u: User) => ({
+    ...publicUser(u),
+    ...(db.familyCode() ? {familyCode:db.familyCode()} :
+      u.role === "owner" && options.enableFamilyRegistration ? {platformAdmin:true} : {}),
+  });
   const respond = (res: ServerResponse, status: number, value: unknown) => {
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
@@ -238,6 +261,11 @@ export async function createFamilyServer(options: {
           fail(403, "Asal permintaan tidak diizinkan.");
       }
       if (path === "/api/privacy" && (method === "GET" || method === "POST")) {
+        if (db.familyCode()) {
+          await auth(req,"owner");
+          if (method === "POST") fail(403,"Ruang ini selalu privat.");
+          return respond(res,200,{enabled:false,photos:false,nicknames:false});
+        }
         const owner = await auth(req,"owner");
         if (method === "POST") {
           let policy;
@@ -245,13 +273,13 @@ export async function createFamilyServer(options: {
           catch { fail(400,"Pengaturan privasi tidak valid."); }
           await db.exec("BEGIN IMMEDIATE");
           try {
-            await db.prepare("INSERT INTO public_privacy(id,config) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config").run(JSON.stringify(policy!));
+            await db.prepare("INSERT INTO __space__.public_privacy(id,config) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config").run(JSON.stringify(policy!));
             await audit(owner.id,"privacy");
             await db.exec("COMMIT");publicCache=undefined;
           } catch(e) {await db.exec("ROLLBACK");throw e;}
           return respond(res,200,policy!);
         }
-        const stored = await db.prepare("SELECT config FROM public_privacy WHERE id=1").get() as {config:string}|undefined;
+        const stored = await db.prepare("SELECT config FROM __space__.public_privacy WHERE id=1").get() as {config:string}|undefined;
         return respond(res,200,stored?parsePublicPrivacy(JSON.parse(stored.config)):DEFAULT_PUBLIC_PRIVACY);
       }
       if (method === "GET" && path === "/api/history") {
@@ -260,7 +288,7 @@ export async function createFamilyServer(options: {
         try { before = historyCursor(url.searchParams.get("before")); }
         catch { fail(400, "Penanda halaman riwayat tidak valid."); }
         const rows = await db.prepare(
-          "SELECT a.id::text AS id,a.actor,a.action,a.at,u.name AS actor_name FROM audit a LEFT JOIN users u ON u.id=a.actor" +
+          "SELECT a.id::text AS id,a.actor,a.action,a.at,u.name AS actor_name FROM __space__.audit a LEFT JOIN __space__.users u ON u.id=a.actor" +
           (before ? " WHERE a.id < ?" : "") + " ORDER BY a.id DESC LIMIT 51"
         ).all(...(before ? [before] : []));
         const visible = rows.slice(0,50) as {id:string}[];
@@ -268,17 +296,91 @@ export async function createFamilyServer(options: {
       }
       if (method === "GET" && path === "/api/status")
         return respond(res, 200, {
-          setupRequired: !(await db.prepare("SELECT 1 FROM users LIMIT 1").get()),
+          setupRequired: !(await db.prepare("SELECT 1 FROM __space__.users LIMIT 1").get()),
+          registrationOpen: await registrationOpen(),
         });
+      if (method === "POST" && path === "/api/register-family") {
+        if (!(await registrationOpen())) fail(403,"Pendaftaran keluarga belum dibuka.");
+        await rate(req,true);
+        const d = await json(req);
+        const name=text(d.name,100), familyName=text(d.familyName,100);
+        const login=text(d.login,120).toLowerCase();
+        if (!/^[a-z0-9@._+-]{3,120}$/.test(login)) fail(400,"Nama akun tidak valid.");
+        const salt=secret(), id=crypto.randomUUID(), code=newFamilyCode();
+        const stored=(await passwordHash(password(d.password),salt)).toString("hex");
+        await initDirectory();
+        await db.exec("BEGIN IMMEDIATE");
+        try {
+          const count=await db.prepare("SELECT COUNT(*)::integer AS n FROM public.silsilah_spaces").get();
+          if(Number(count?.n)>=500) fail(503,"Pendaftaran sementara penuh. Hubungi pengelola.");
+          await db.prepare("INSERT INTO public.silsilah_spaces(code,name,owner_name) VALUES(?,?,?)").run(code,familyName,name);
+          await db.exec("CREATE SCHEMA "+familySchema(code));
+          const sessionCookie=await db.inFamily(code,async()=>{
+            await initTables();
+            await db.prepare("INSERT INTO __space__.users(id,login,name,salt,password,role) VALUES(?,?,?,?,?,'owner')").run(id,login,name,salt,stored);
+            await audit(id,"create-private-family");
+            return storeSession(id);
+          });
+          await db.exec("COMMIT");
+          res.setHeader("Set-Cookie",sessionCookie);
+        } catch(e) {await db.exec("ROLLBACK");throw e;}
+        return respond(res,201,{user:{id,login,name,role:"owner",familyCode:code}});
+      }
+      if (method === "GET" && path === "/api/platform/families") {
+        if (db.familyCode() || !options.enableFamilyRegistration) fail(403,"Khusus Super Admin.");
+        await auth(req,"owner");
+        await initDirectory();
+        const offset=Math.min(100000, Math.max(0, Number(url.searchParams.get("offset")||0) || 0));
+        const rows=await db.prepare("SELECT code,name,owner_name,created_at FROM public.silsilah_spaces ORDER BY created_at DESC,code LIMIT 51 OFFSET ?").all(Math.floor(offset));
+        return respond(res,200,{rows:rows.slice(0,50),next:rows.length>50?Math.floor(offset)+50:null});
+      }
+      if (method === "POST" && path === "/api/invites" && db.familyCode()) {
+        const owner=await auth(req,"owner");
+        await rate(req);
+        const code=secret(), expires=Date.now()+86400000;
+        await db.prepare("INSERT INTO __space__.invites(code_hash,role,expires,created_by) VALUES(?,'editor',?,?)").run(hash(code),expires,owner.id);
+        await audit(owner.id,"create-invite");
+        return respond(res,201,{code,expires});
+      }
+      if (method === "POST" && path === "/api/join-family") {
+        if (!(await registrationOpen())) fail(403,"Pendaftaran keluarga belum dibuka.");
+        await rate(req);
+        const d=await json(req);
+        if(!isFamilyCode(d.familyCode) || typeof d.code!=="string" || !/^[a-zA-Z0-9_-]{43}$/.test(d.code))
+          fail(400,"Kode keluarga atau kode undangan tidak valid.");
+        await initDirectory();
+        if (!(await db.prepare("SELECT 1 FROM public.silsilah_spaces WHERE code=?").get(d.familyCode)))
+          fail(400,"Kode keluarga atau kode undangan tidak valid.");
+        const name=text(d.name,100), login=text(d.login,120).toLowerCase();
+        if(!/^[a-z0-9@._+-]{3,120}$/.test(login)) fail(400,"Nama akun tidak valid.");
+        const salt=secret(), id=crypto.randomUUID();
+        const stored=(await passwordHash(password(d.password),salt)).toString("hex");
+        return await db.inFamily(d.familyCode,async()=>{
+          await db.exec("BEGIN IMMEDIATE");
+          try {
+            const inv=await db.prepare("SELECT role FROM __space__.invites WHERE code_hash=? AND expires>? AND used_by IS NULL FOR UPDATE").get(hash(d.code),Date.now());
+            if(!inv) fail(400,"Undangan tidak berlaku atau sudah dipakai.");
+            if (await db.prepare("SELECT 1 FROM __space__.users WHERE login=?").get(login)) fail(409,"Nama akun sudah dipakai di keluarga ini.");
+            await db.prepare("INSERT INTO __space__.users(id,login,name,salt,password,role) VALUES(?,?,?,?,?,'editor')").run(id,login,name,salt,stored);
+            await db.prepare("UPDATE __space__.invites SET used_by=? WHERE code_hash=?").run(id,hash(d.code));
+            await audit(id,"join-private-family");
+            const sessionCookie=await storeSession(id);
+            await db.exec("COMMIT");
+            res.setHeader("Set-Cookie",sessionCookie);
+          } catch(e) {await db.exec("ROLLBACK");throw e;}
+          return respond(res,201,{user:{id,login,name,role:"editor",familyCode:db.familyCode()}});
+        });
+      }
       if (["/api/join", "/api/invites", "/api/revoke-invites"].includes(path))
         fail(410, "Pendaftaran dengan kode sudah dihapus. Akun keluarga dibuat oleh admin.");
       if (method === "GET" && path === "/api/public/snapshot") {
-        const stored = await db.prepare("SELECT config FROM public_privacy WHERE id=1").get() as {config:string}|undefined;
+        if (db.familyCode()) fail(403,"Ruang ini selalu privat.");
+        const stored = await db.prepare("SELECT config FROM __space__.public_privacy WHERE id=1").get() as {config:string}|undefined;
         const privacy = stored?parsePublicPrivacy(JSON.parse(stored.config)):DEFAULT_PUBLIC_PRIVACY;
         if(!privacy.enabled)return respond(res,403,{error:"Akses pohon publik dinonaktifkan oleh admin. Silakan masuk dengan akun keluarga."});
         const policy=privacyKey(privacy);
 
-        const row = (await db.prepare("SELECT revision,full_zip FROM family WHERE id=1").get()) as {revision:number;full_zip:Uint8Array} | undefined;
+        const row = (await db.prepare("SELECT revision,full_zip FROM __space__.family WHERE id=1").get()) as {revision:number;full_zip:Uint8Array} | undefined;
         const revision = row?.revision ?? 0;
         if (!publicCache || publicCache.revision !== revision || publicCache.policy !== policy) {
           publicCache = {revision, policy, bytes: (async () => {
@@ -303,24 +405,24 @@ export async function createFamilyServer(options: {
         const name = text(data.name,100), salt=secret(), id=crypto.randomUUID();
         const stored = (await passwordHash(password(data.password),salt)).toString("hex");
         (await auth(req,"owner"));
-        if ((await db.prepare("SELECT 1 FROM users WHERE login=?").get(login))) fail(409,"Nama akun sudah dipakai.");
-        (await db.prepare("INSERT INTO users(id,login,name,salt,password,role) VALUES(?,?,?,?,?,'editor')").run(id,login,name,salt,stored));
+        if ((await db.prepare("SELECT 1 FROM __space__.users WHERE login=?").get(login))) fail(409,"Nama akun sudah dipakai.");
+        (await db.prepare("INSERT INTO __space__.users(id,login,name,salt,password,role) VALUES(?,?,?,?,?,'editor')").run(id,login,name,salt,stored));
         (await audit(owner.id,"create-member:"+id));
         return respond(res,201,{user:{id,name,login,role:"editor"}});
       }
       if (method === "POST" && path === "/api/member-password") {
         const owner=(await auth(req,"owner"));(await rate(req));const data=await json(req);
         const id=text(data.id,64);
-        const target=(await db.prepare("SELECT role FROM users WHERE id=?").get(id)) as {role:Role}|undefined;
+        const target=(await db.prepare("SELECT role FROM __space__.users WHERE id=?").get(id)) as {role:Role}|undefined;
         if(!target || target.role==="owner") fail(400,"Pilih akun anggota keluarga.");
         const salt=secret(), key=(await passwordHash(password(data.password),salt)).toString("hex");
-        (await db.prepare("UPDATE users SET salt=?,password=? WHERE id=?").run(salt,key,id));
-        (await db.prepare("DELETE FROM sessions WHERE user_id=?").run(id));
+        (await db.prepare("UPDATE __space__.users SET salt=?,password=? WHERE id=?").run(salt,key,id));
+        (await db.prepare("DELETE FROM __space__.sessions WHERE user_id=?").run(id));
         (await audit(owner.id,"reset-password:"+id));
         return respond(res,200,{ok:true});
       }
       if (method === "GET" && path === "/api/me")
-        return respond(res, 200, { user: publicUser((await auth(req))) });
+        return respond(res, 200, { user: accountView((await auth(req))) });
       if (
         method === "POST" &&
         ["/api/setup", "/api/login"].includes(path)
@@ -332,8 +434,9 @@ export async function createFamilyServer(options: {
           fail(400, "Nama akun gunakan 3–120 huruf/angka tanpa spasi.");
         const pass = password(data.password);
         if (path === "/api/login") {
+          const signIn = async () => {
           const u = (await db
-            .prepare("SELECT * FROM users WHERE login=? AND active=1")
+            .prepare("SELECT * FROM __space__.users WHERE login=? AND active=1")
             .get(login)) as
             | (User & { salt: string; password: string })
             | undefined;
@@ -346,7 +449,19 @@ export async function createFamilyServer(options: {
             fail(401, "Nama akun atau kata sandi salah.");
           (await issueSession(res, u.id));
           (await audit(u.id, "login"));
-          return respond(res, 200, { user: publicUser(u) });
+          return respond(res, 200, { user: accountView(u) });
+          };
+          if (dHasFamilyCode(data)) {
+            const code = String(data.familyCode).trim().toLowerCase();
+            if(!isFamilyCode(code)) fail(400,"Kode keluarga tidak valid.");
+            await initDirectory();
+            if(!(await db.prepare("SELECT 1 FROM public.silsilah_spaces WHERE code=?").get(code))) {
+              await passwordHash(pass,"unknown-account-salt");
+              fail(401,"Kode keluarga, nama akun, atau kata sandi salah.");
+            }
+            return await db.inFamily(code,signIn);
+          }
+          return await signIn();
         }
         const name = text(data.name, 100),
           id = crypto.randomUUID(),
@@ -355,10 +470,10 @@ export async function createFamilyServer(options: {
         let role: Role = "owner";
         (await db.exec("BEGIN IMMEDIATE"));
         try {
-          if ((await db.prepare("SELECT 1 FROM users WHERE login=?").get(login)))
+          if ((await db.prepare("SELECT 1 FROM __space__.users WHERE login=?").get(login)))
             fail(409, "Nama akun sudah dipakai.");
           if (path === "/api/setup") {
-            if ((await db.prepare("SELECT 1 FROM users LIMIT 1").get()))
+            if ((await db.prepare("SELECT 1 FROM __space__.users LIMIT 1").get()))
               fail(409, "Pemilik sudah dibuat.");
             if (
               typeof data.code !== "string" ||
@@ -367,7 +482,7 @@ export async function createFamilyServer(options: {
               fail(403, "Kode aktivasi server tidak sesuai.");
           }
           (await db.prepare(
-            "INSERT INTO users(id,login,name,salt,password,role) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO __space__.users(id,login,name,salt,password,role) VALUES(?,?,?,?,?,?)",
           ).run(id, login, name, salt, storedPassword, role));
           (await audit(id, "setup"));
           (await db.exec("COMMIT"));
@@ -379,11 +494,10 @@ export async function createFamilyServer(options: {
         return respond(res, 201, { user: { id, login, name, role } });
       }
       if (method === "POST" && path === "/api/logout") {
-        const token = /(?:^|;\s*)family_session=([a-zA-Z0-9_-]+)/.exec(
-          req.headers.cookie ?? "",
-        )?.[1];
+        const token = familySession(req.headers.cookie ?? "")?.token;
+        if (db.familyCode() || req.headers["x-silsilah-account"]) await auth(req);
         if (token)
-          (await db.prepare("DELETE FROM sessions WHERE token_hash=?").run(
+          (await db.prepare("DELETE FROM __space__.sessions WHERE token_hash=?").run(
             hash(token),
           ));
         res.setHeader("Set-Cookie", cookie("", 0));
@@ -394,37 +508,37 @@ export async function createFamilyServer(options: {
         (await rate(req));
         const data = await json(req);
         const row = (await db
-          .prepare("SELECT salt,password FROM users WHERE id=?")
+          .prepare("SELECT salt,password FROM __space__.users WHERE id=?")
           .get(u.id)) as { salt: string; password: string };
         const old = await passwordHash(password(data.oldPassword), row.salt);
         if (!timingSafeEqual(old, Buffer.from(row.password, "hex")))
           fail(403, "Kata sandi lama salah.");
         const salt = secret(),
           key = await passwordHash(password(data.password), salt);
-        (await db.prepare("UPDATE users SET salt=?,password=? WHERE id=?").run(
+        (await db.prepare("UPDATE __space__.users SET salt=?,password=? WHERE id=?").run(
           salt,
           key.toString("hex"),
           u.id,
         ));
-        (await db.prepare("DELETE FROM sessions WHERE user_id=?").run(u.id));
+        (await db.prepare("DELETE FROM __space__.sessions WHERE user_id=?").run(u.id));
         (await issueSession(res, u.id));
         (await audit(u.id, "password"));
         return respond(res, 200, { ok: true });
       }
       if (method === "GET" && path === "/api/members") {
         (await auth(req, "owner"));
-        const family = await db.prepare("SELECT full_zip FROM family WHERE id=1").get();
+        const family = await db.prepare("SELECT full_zip FROM __space__.family WHERE id=1").get();
         const persons = family ? (await inspectBackup(family.full_zip)).state.persons : [];
         return respond(res, 200, {
           profiles: persons.filter(p => !p.deletedAt).map(({id, name, birth}) => ({id, name, birth})),
           users: (await db
             .prepare(
-              "SELECT id,name,login,role,active,branch_id FROM users ORDER BY name",
+              "SELECT id,name,login,role,active,branch_id FROM __space__.users ORDER BY name",
             )
             .all()),
           audit: (await db
             .prepare(
-              "SELECT actor,action,at FROM audit ORDER BY id DESC LIMIT 30",
+              "SELECT actor,action,at FROM __space__.audit ORDER BY id DESC LIMIT 30",
             )
             .all()),
         });
@@ -435,11 +549,11 @@ export async function createFamilyServer(options: {
         const id = text(data.id, 64);
         const branch = data.branchId === null ? null : text(data.branchId, 64);
         if (branch) {
-          const row = await db.prepare("SELECT full_zip FROM family WHERE id=1").get();
+          const row = await db.prepare("SELECT full_zip FROM __space__.family WHERE id=1").get();
           if (!row || !(await inspectBackup(row.full_zip)).state.persons.some(p => p.id === branch && !p.deletedAt))
             fail(400, "Pilih profil dari pohon resmi terbaru.");
         }
-        const updated = await db.prepare("UPDATE users SET branch_id=? WHERE id=? AND role='editor'").run(branch, id);
+        const updated = await db.prepare("UPDATE __space__.users SET branch_id=? WHERE id=? AND role='editor'").run(branch, id);
         if (!updated.changes) fail(400, "Pilih akun anggota yang bisa mengedit.");
         await audit(owner.id, "member-branch:" + id + ":" + (branch ?? "none"));
         return respond(res, 200, {ok: true});
@@ -448,7 +562,7 @@ export async function createFamilyServer(options: {
         const u = (await auth(req, "owner")),
           data = await json(req);
         const member = (await db
-          .prepare("SELECT * FROM users WHERE id=?")
+          .prepare("SELECT * FROM __space__.users WHERE id=?")
           .get(text(data.id, 64))) as User | undefined;
         if (!member || member.role === "owner")
           fail(400, "Pemilik tidak dapat diubah atau dinonaktifkan.");
@@ -457,12 +571,12 @@ export async function createFamilyServer(options: {
           typeof data.active !== "boolean"
         )
           fail(400, "Hak akses tidak valid.");
-        (await db.prepare("UPDATE users SET role=?,active=? WHERE id=?").run(
+        (await db.prepare("UPDATE __space__.users SET role=?,active=? WHERE id=?").run(
           data.role,
           data.active ? 1 : 0,
           member.id,
         ));
-        (await db.prepare("DELETE FROM sessions WHERE user_id=?").run(member.id));
+        (await db.prepare("DELETE FROM __space__.sessions WHERE user_id=?").run(member.id));
         (await audit(u.id, "member:" + member.id));
         return respond(res, 200, { ok: true });
       }
@@ -476,14 +590,14 @@ export async function createFamilyServer(options: {
                 .prepare(
                   "SELECT " +
                     fields +
-                    " FROM proposals p JOIN users u ON u.id=p.actor ORDER BY p.updated_at DESC LIMIT 100",
+                    " FROM __space__.proposals p JOIN __space__.users u ON u.id=p.actor ORDER BY p.updated_at DESC LIMIT 100",
                 )
                 .all())
             : (await db
                 .prepare(
                   "SELECT " +
                     fields +
-                    " FROM proposals p JOIN users u ON u.id=p.actor WHERE p.actor=? ORDER BY p.updated_at DESC LIMIT 30",
+                    " FROM __space__.proposals p JOIN __space__.users u ON u.id=p.actor WHERE p.actor=? ORDER BY p.updated_at DESC LIMIT 30",
                 )
                 .all(u.id));
         return respond(res, 200, { proposals: rows });
@@ -498,7 +612,7 @@ export async function createFamilyServer(options: {
           operation = proposalRoute[2];
         const p = (await db
           .prepare(
-            "SELECT p.*,u.name FROM proposals p JOIN users u ON u.id=p.actor WHERE p.id=?",
+            "SELECT p.*,u.name FROM __space__.proposals p JOIN __space__.users u ON u.id=p.actor WHERE p.id=?",
           )
           .get(id)) as unknown as Proposal | undefined;
         if (
@@ -523,7 +637,7 @@ export async function createFamilyServer(options: {
           const version = url.searchParams.get("version");
           if(version !== null){
             if(!/^[1-9]\d{0,8}$/.test(version))fail(400,"Versi arsip tidak valid.");
-            const archived = await db.prepare("SELECT full_zip FROM proposal_revisions WHERE proposal_id=? AND version=?").get(p.id,Number(version)) as {full_zip:Uint8Array}|undefined;
+            const archived = await db.prepare("SELECT full_zip FROM __space__.proposal_revisions WHERE proposal_id=? AND version=?").get(p.id,Number(version)) as {full_zip:Uint8Array}|undefined;
             if(!archived)fail(404,"Arsip usulan tidak ditemukan.");
             res.writeHead(200,{"Content-Type":"application/zip","Content-Disposition":"attachment; filename=Usulan_Sebelum_Peninjauan.zip"});res.end(archived!.full_zip);return;
           }
@@ -547,7 +661,7 @@ export async function createFamilyServer(options: {
         }
         if (method === "GET" && !operation) {
           const current = (await db
-            .prepare("SELECT revision,full_zip FROM family WHERE id=1")
+            .prepare("SELECT revision,full_zip FROM __space__.family WHERE id=1")
             .get()) as { revision: number; full_zip: Uint8Array } | undefined;
           const before = current
             ? await inspectBackup(current.full_zip)
@@ -571,8 +685,8 @@ export async function createFamilyServer(options: {
           if(!Number.isSafeInteger(data.version)||!Number.isSafeInteger(data.current_revision))fail(400,"Versi peninjauan tidak valid.");
           await db.exec("BEGIN IMMEDIATE");
           try {
-            const latest=await db.prepare("SELECT * FROM proposals WHERE id=?").get(p.id) as unknown as Proposal;
-            const current=await db.prepare("SELECT revision,full_zip FROM family WHERE id=1").get() as {revision:number;full_zip:Uint8Array}|undefined;
+            const latest=await db.prepare("SELECT * FROM __space__.proposals WHERE id=?").get(p.id) as unknown as Proposal;
+            const current=await db.prepare("SELECT revision,full_zip FROM __space__.family WHERE id=1").get() as {revision:number;full_zip:Uint8Array}|undefined;
             if(latest.status!=="pending"||latest.version!==data.version||(current?.revision??0)!==data.current_revision)fail(409,"Data atau usulan berubah. Muat ulang rincian sebelum meninjau.");
             const before=current?await inspectBackup(current.full_zip):{state:emptyState(),files:{}};
             const draft=await inspectBackup(latest.full_zip);
@@ -611,8 +725,8 @@ export async function createFamilyServer(options: {
         }
         const view = await createBackup(redacted, async (id) => full!.files[id]);
 
-            await db.prepare("INSERT INTO proposal_revisions(proposal_id,version,full_zip,base_revision) VALUES(?,?,?,?) ON CONFLICT(proposal_id,version) DO NOTHING").run(latest.id,latest.version,latest.full_zip,latest.base_revision);
-            await db.prepare("UPDATE proposals SET base_revision=?,version=?,full_zip=?,view_zip=?,updated_at=? WHERE id=?").run(current?.revision??0,latest.version+1,canonical,view,new Date().toISOString(),latest.id);
+            await db.prepare("INSERT INTO __space__.proposal_revisions(proposal_id,version,full_zip,base_revision) VALUES(?,?,?,?) ON CONFLICT(proposal_id,version) DO NOTHING").run(latest.id,latest.version,latest.full_zip,latest.base_revision);
+            await db.prepare("UPDATE __space__.proposals SET base_revision=?,version=?,full_zip=?,view_zip=?,updated_at=? WHERE id=?").run(current?.revision??0,latest.version+1,canonical,view,new Date().toISOString(),latest.id);
             await audit(u.id,"rebase:"+latest.id+":"+(latest.version+1));await db.exec("COMMIT");
             return respond(res,200,{ok:true,version:latest.version+1,archived_version:latest.version});
           }catch(e){await db.exec("ROLLBACK");throw e;}
@@ -631,7 +745,7 @@ export async function createFamilyServer(options: {
           (await db.exec("BEGIN IMMEDIATE"));
           try {
             const latest = (await db
-              .prepare("SELECT * FROM proposals WHERE id=?")
+              .prepare("SELECT * FROM __space__.proposals WHERE id=?")
               .get(p.id)) as unknown as Proposal;
             if (latest.status !== "pending" || latest.version !== data.version)
               fail(
@@ -639,7 +753,7 @@ export async function createFamilyServer(options: {
                 "Usulan sudah berubah atau diputuskan. Buka rincian terbaru sebelum memutuskan.",
               );
             const author = (await db
-              .prepare("SELECT role,active FROM users WHERE id=?")
+              .prepare("SELECT role,active FROM __space__.users WHERE id=?")
               .get(latest.actor)) as { role: Role; active: number };
             if (
               data.action === "approve" &&
@@ -650,7 +764,7 @@ export async function createFamilyServer(options: {
                 "Akses pengusul berubah. Usulan tidak dapat disetujui.",
               );
             const current = (await db
-              .prepare("SELECT revision FROM family WHERE id=1")
+              .prepare("SELECT revision FROM __space__.family WHERE id=1")
               .get()) as { revision: number } | undefined;
             let published: number | null = null;
             if (data.action === "approve") {
@@ -661,7 +775,7 @@ export async function createFamilyServer(options: {
                 );
               published = latest.base_revision + 1;
               (await db.prepare(
-                "INSERT INTO family VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,full_zip=excluded.full_zip,view_zip=excluded.view_zip,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
+                "INSERT INTO __space__.family VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,full_zip=excluded.full_zip,view_zip=excluded.view_zip,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
               ).run(
                 published,
                 latest.full_zip,
@@ -671,7 +785,7 @@ export async function createFamilyServer(options: {
               ));
             }
             (await db.prepare(
-              "UPDATE proposals SET status=?,note=?,updated_at=?,published_revision=? WHERE id=?",
+              "UPDATE __space__.proposals SET status=?,note=?,updated_at=?,published_revision=? WHERE id=?",
             ).run(
               data.action === "approve" ? "approved" : "rejected",
               note,
@@ -692,7 +806,7 @@ export async function createFamilyServer(options: {
       if (method === "GET" && path === "/api/revision") {
         const u = (await auth(req));
         const row = (await db
-          .prepare("SELECT revision FROM family WHERE id=1")
+          .prepare("SELECT revision FROM __space__.family WHERE id=1")
           .get()) as { revision: number } | undefined;
         return respond(res, 200, {
           revision: row?.revision ?? 0,
@@ -701,7 +815,7 @@ export async function createFamilyServer(options: {
       }
       if (method === "GET" && path === "/api/snapshot") {
         const u = (await auth(req));
-        const row = (await db.prepare("SELECT * FROM family WHERE id=1").get()) as
+        const row = (await db.prepare("SELECT * FROM __space__.family WHERE id=1").get()) as
           | { revision: number; full_zip: Uint8Array; view_zip: Uint8Array }
           | undefined;
         const zip = row
@@ -748,7 +862,7 @@ export async function createFamilyServer(options: {
         (await db.exec("BEGIN IMMEDIATE"));
         try {
           const row = (await db
-            .prepare("SELECT revision,full_zip FROM family WHERE id=1")
+            .prepare("SELECT revision,full_zip FROM __space__.family WHERE id=1")
             .get()) as { revision: number; full_zip: Uint8Array } | undefined;
           if ((row?.revision ?? 0) !== base)
             fail(
@@ -764,7 +878,7 @@ export async function createFamilyServer(options: {
             if (parts.official) {
               const official = await snapshotArchives(parts.official);
               revision++;
-              await db.prepare("UPDATE family SET revision=?,full_zip=?,view_zip=?,updated_at=?,updated_by=? WHERE id=1")
+              await db.prepare("UPDATE __space__.family SET revision=?,full_zip=?,view_zip=?,updated_at=?,updated_by=? WHERE id=1")
                 .run(revision, official.canonical, official.view, new Date().toISOString(), u.id);
               await audit(u.id, "snapshot:" + revision);
             }
@@ -776,7 +890,7 @@ export async function createFamilyServer(options: {
           if (review) {
             const existing = (await db
               .prepare(
-                "SELECT id,version FROM proposals WHERE actor=? AND status='pending' ORDER BY updated_at DESC LIMIT 1",
+                "SELECT id,version FROM __space__.proposals WHERE actor=? AND status='pending' ORDER BY updated_at DESC LIMIT 1",
               )
               .get(u.id)) as { id: string; version: number } | undefined;
             const id = existing?.id ?? crypto.randomUUID(),
@@ -784,11 +898,11 @@ export async function createFamilyServer(options: {
               now = new Date().toISOString();
             if (existing)
               (await db.prepare(
-                "UPDATE proposals SET base_revision=?,version=?,full_zip=?,view_zip=?,updated_at=? WHERE id=?",
+                "UPDATE __space__.proposals SET base_revision=?,version=?,full_zip=?,view_zip=?,updated_at=? WHERE id=?",
               ).run(revision, version, canonical, view, now, id));
             else
               (await db.prepare(
-                "INSERT INTO proposals VALUES(?,?,?,?,?,?,'pending','',?,?,NULL)",
+                "INSERT INTO __space__.proposals VALUES(?,?,?,?,?,?,'pending','',?,?,NULL)",
               ).run(id, u.id, revision, version, canonical, view, now, now));
             (await audit(u.id, "proposal:" + id + ":" + version));
             (await db.exec("COMMIT"));
@@ -800,7 +914,7 @@ export async function createFamilyServer(options: {
             });
           }
           (await db.prepare(
-            "INSERT INTO family VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,full_zip=excluded.full_zip,view_zip=excluded.view_zip,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
+            "INSERT INTO __space__.family VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,full_zip=excluded.full_zip,view_zip=excluded.view_zip,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
           ).run(base + 1, canonical, view, new Date().toISOString(), u.id));
           (await audit(u.id, "snapshot:" + (base + 1)));
           (await db.exec("COMMIT"));
@@ -863,7 +977,18 @@ export async function createFamilyServer(options: {
   };
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     try {
-      await db.withRequest(() => handle(req, res), (req.url ?? '').startsWith('/api/'));
+      const path = new URL(req.url ?? "/", origin).pathname;
+      const api = path.startsWith("/api/");
+      const legacyPaths = ["/api/login","/api/setup","/api/status","/api/register-family","/api/join-family"];
+      const code = api && !legacyPaths.includes(path) ? familySession(req.headers.cookie ?? "")?.code : undefined;
+      await db.withRequest(async()=>{
+        if(!code) return handle(req,res);
+        // A selector is never authority: all scoped reads still require a valid token in that schema.
+        await initDirectory();
+        if(!(await db.prepare("SELECT 1 FROM public.silsilah_spaces WHERE code=?").get(code)))
+          return respond(res,401,{error:"Sesi keluarga tidak valid. Silakan masuk kembali."});
+        return db.inFamily(code,()=>handle(req,res));
+      },api);
     } catch {
       if (!res.headersSent) respond(res, 503, {error: 'Database belum dapat dihubungi. Coba lagi.'});
       else res.end();
