@@ -2,7 +2,7 @@ import { createFamilyServer } from '../../server/app.ts';
 import { bridgeRequest } from '../../server/netlify-bridge.ts';
 
 let runtime: ReturnType<typeof createFamilyServer> | undefined;
-export default async function(request: Request, context: {ip: string}) {
+export default async function(request: Request, context: {ip: string; site?: {name: string}; deploy?: {context: string}}) {
   if (!new URL(request.url).pathname.startsWith('/api/')) return new Response('Not found', {status:404});
   try {
     if (!runtime) {
@@ -13,7 +13,7 @@ export default async function(request: Request, context: {ip: string}) {
         return Response.json({error:'Konfigurasi DATABASE_URL, BOOTSTRAP_TOKEN, atau PUBLIC_ORIGIN belum lengkap.'}, {status:503,headers:{'Cache-Control':'no-store'}});
       }
       const registration = process.env.FAMILY_REGISTRATION_ENABLED ??
-        (new URL(origin).origin === 'https://yaabaniina.netlify.app' ? 'true' : 'false');
+        (context.site?.name === 'yaabaniina' && context.deploy?.context === 'production' ? 'true' : 'false');
       runtime = createFamilyServer({database, bootstrapToken, origin, enableFamilyRegistration:registration==='true', staticDir:'dist'});
       runtime.catch(() => {runtime = undefined;});
     }
