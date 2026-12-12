@@ -6,6 +6,7 @@ export interface SharingSettings {
   share_photos:boolean;
   share_nicknames:boolean;
   share_token?:string|null;
+  share_listed?:boolean;
 }
 
 export function PlatformSharing({family}:{family:SharingSettings&{code:string}}) {
@@ -30,9 +31,9 @@ export function PlatformSharing({family}:{family:SharingSettings&{code:string}})
 
 export function FamilySharing(){
   const [settings,setSettings]=useState<SharingSettings|null>(null),[busy,setBusy]=useState(false),[note,setNote]=useState("");
-  async function update(enabled?:boolean){
+  async function update(change?:{enabled:boolean}|{listed:boolean}){
     setBusy(true);setNote("");
-    try{setSettings(await api("family-sharing",enabled===undefined?undefined:{enabled}));}
+    try{setSettings(await api("family-sharing",change));}
     catch(e){setNote((e as Error).message);}finally{setBusy(false);}
   }
   const token=settings?.share_token;
@@ -44,8 +45,15 @@ export function FamilySharing(){
       <p>Yang tampil: nama dan hubungan{settings.share_photos?", foto profil":""}{settings.share_nicknames?", nama panggilan":""}. Siapa pun yang menerima tautan dapat melihat dan meneruskannya.</p>
       {link&&<label>Tautan lihat pohon <input readOnly value={link} onFocus={e=>e.target.select()}/></label>}
       <button type="button" className="secondary" disabled={busy} onClick={()=>{
-        if(window.confirm(token?"Tutup akses dari tautan lama?":"Siapa pun yang menerima tautan bisa melihat pohon. Buat tautan?"))void update(!token);
+        if(window.confirm(token?"Tutup akses dari tautan lama?":"Siapa pun yang menerima tautan bisa melihat pohon. Buat tautan?"))void update({enabled:!token});
       }}>{token?"Cabut tautan":"Buat tautan lihat pohon"}</button>
+      {token&&<>
+        <p>{settings.share_listed?"Pohon ini tampil di daftar umum.":"Pohon ini hanya bisa dibuka lewat tautan dan belum tampil di daftar umum."}</p>
+        <button type="button" className="secondary" disabled={busy} onClick={()=>{
+          if(settings.share_listed || window.confirm("Tampilkan nama keluarga dan tautan pohon dalam daftar yang bisa dilihat siapa pun tanpa login?"))
+            void update({listed:!settings.share_listed});
+        }}>{settings.share_listed?"Sembunyikan dari daftar umum":"Tampilkan di daftar umum"}</button>
+      </>}
     </>)}
     {note&&<p role="alert">{note}</p>}
   </section>;

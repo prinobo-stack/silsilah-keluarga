@@ -33,6 +33,7 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
   async function write(owner:Session, personName:string) {
     const sample=treeFixture();
     sample.persons[0].name=personName;
+    sample.familyName=personName+" - Pohon";
     const zip=await createBackup(sample,async()=>"");
     const result=await request("snapshot?baseRevision=0",zip,owner,"PUT");
     assert.equal(result.status,200,await result.text());
@@ -94,6 +95,17 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     assert.equal((await request("join-family",{...join,login:"anggota-lain"})).status,400);
     assert.equal((await request("logout",{},editor)).status,200);
     assert.equal((await request("snapshot",undefined,editor)).status,401);
+    const publicList=async()=>{
+      const r=await request("public/families");
+      assert.equal(r.status,200);
+      assert.match(r.headers.get("cache-control")??"",/no-store/);
+      return (await r.json()).trees;
+    };
+    assert.deepEqual(await publicList(),[]);
+    assert.equal((await request("privacy",{enabled:true,photos:false,nicknames:false},legacy)).status,200);
+    assert.deepEqual(await publicList(),[{name:"Profil-Lama-Fiktif - Pohon",href:"#pohon-utama"}]);
+    assert.equal((await request("privacy",{enabled:false,photos:false,nicknames:false},legacy)).status,200);
+    assert.deepEqual(await publicList(),[]);
     const sharePolicy={code:a.familyCode,enabled:true,photos:false,nicknames:false};
     const shareAdmin="platform/families/sharing";
     const shareOwner="family-sharing";
@@ -108,6 +120,15 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     assert.equal((await request(shareOwner,{enabled:true},b)).status,403);
     const published=await (await request(shareOwner,{enabled:true},a)).json();
     assert.match(published.share_token,/^[A-Za-z0-9_-]{43}$/);
+    assert.deepEqual(await publicList(),[]);
+    assert.equal((await request(shareOwner,{listed:true})).status,403);
+    assert.equal((await request(shareOwner,{listed:true},b)).status,403);
+    assert.equal((await request(shareOwner,{listed:true},a)).status,200);
+    const listing=[{name:"Ruang Mawar",href:"#pohon-bersama="+published.share_token}];
+    assert.deepEqual(await publicList(),listing);
+    assert.equal((await request(shareOwner,{listed:false},a)).status,200);
+    assert.deepEqual(await publicList(),[]);
+    assert.equal((await request(shareOwner,{listed:true},a)).status,200);
     const sharedResponse=await shared(published.share_token);
     assert.equal(sharedResponse.status,200);
     assert.match(sharedResponse.headers.get("cache-control")??"",/no-store/);
@@ -117,11 +138,14 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     assert.ok(sanitized.persons.every(p=>!p.nickname&&!p.photoId&&!p.address&&!p.nik&&!p.birth&&!p.notes));
     assert.equal((await request(shareAdmin,{...sharePolicy,nicknames:true},legacy)).status,200);
     assert.equal((await shared(published.share_token)).status,404);
+    assert.deepEqual(await publicList(),[]);
     const renewed=await (await request(shareOwner,{enabled:true},a)).json();
     assert.notEqual(renewed.share_token,published.share_token);
     assert.equal((await request(shareOwner,{enabled:false},a)).status,200);
     assert.equal((await shared(renewed.share_token)).status,404);
     const latest=await (await request(shareOwner,{enabled:true},a)).json();
+    assert.equal((await request(shareOwner,{listed:true},a)).status,200);
+    assert.equal((await publicList()).length,1);
     const remove = {code:a.familyCode,action:"delete",confirmCode:a.familyCode};
     const archiveRoute="platform/families/status";
     assert.equal((await request(archiveRoute,remove)).status,401);
@@ -129,6 +153,7 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     assert.equal((await request(archiveRoute,{...remove,confirmCode:b.familyCode},legacy)).status,400);
     assert.equal((await request(archiveRoute,remove,legacy)).status,200);
     assert.equal((await shared(latest.share_token)).status,404);
+    assert.deepEqual(await publicList(),[]);
     assert.equal((await request(archiveRoute,remove,legacy)).status,404);
     assert.equal((await request("me",undefined,a)).status,401);
     assert.equal((await request("snapshot",undefined,a)).status,401);
@@ -148,6 +173,7 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     const afterRestore=await (await request("platform/families?deleted=1",undefined,legacy)).json();
     assert.deepEqual(afterRestore.rows,[]);
     assert.equal((await shared(latest.share_token)).status,404);
+    assert.deepEqual(await publicList(),[]);
   }finally{
     await new Promise<void>((resolve,reject)=>app.close(e=>e?reject(e):resolve()));
   }

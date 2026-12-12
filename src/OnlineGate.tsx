@@ -1,6 +1,7 @@
 import { MemberPassword } from "./AccountSettings";
 import { AccountSettings } from "./AccountSettings";
 import { PublicTree } from "./PublicTree";
+import { PublicDirectory } from "./PublicDirectory";
 import { PlatformSharing, FamilySharing, type SharingSettings } from "./SharingSettings";
 import Landing from "./Landing";
 import { useEffect, useState, useRef, type FormEvent } from "react";
@@ -31,7 +32,8 @@ export default function OnlineGate() {
     [busy, setBusy] = useState(false);
   const [shareToken, setShareToken] = useState(() => /^#pohon-bersama=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1]);
   const [guest, setGuest] = useState(window.location.hash === "#pohon-publik");
-  const [landing, setLanding] = useState(!["#masuk", "#bagikan", "#pohon-publik"].includes(window.location.hash));
+  const [mainPublic,setMainPublic]=useState(window.location.hash === "#pohon-utama");
+  const [landing, setLanding] = useState(!["#masuk", "#bagikan", "#pohon-publik", "#pohon-utama"].includes(window.location.hash));
   function accept(u: OnlineUser) {
     localStorage.removeItem(loggedOutKey);
     setGuest(false);
@@ -43,7 +45,10 @@ export default function OnlineGate() {
   }
   useEffect(() => {
     void (async () => {
-      if (shareToken) {setReady(true);return;}
+      if (shareToken || mainPublic || guest) {
+        if(guest) void api("status").then(s=>setRegistration(s?.registrationOpen===true)).catch(()=>{});
+        setReady(true);return;
+      }
       const checkStatus = api("status").catch(()=>null);
       void checkStatus.then(status=>setRegistration(status?.registrationOpen === true));
       // If logout happened while offline, don't silently restore the cached
@@ -144,7 +149,12 @@ export default function OnlineGate() {
   if (shareToken) return <PublicTree shareToken={shareToken} login={()=>{
     window.history.replaceState(null,"","#masuk");setShareToken(undefined);setLanding(false);
   }} />;
-  if (!user && guest) return <PublicTree login={() => setGuest(false)} />;
+  if (mainPublic) return <PublicTree login={()=>{window.history.replaceState(null,"","#masuk");setMainPublic(false);}} />;
+  if (!user && guest) return <PublicDirectory login={()=>{
+    window.history.replaceState(null,"","#masuk");setGuest(false);
+  }} create={registration?()=>{
+    window.history.replaceState(null,"","#masuk");setMode("register-family");setGuest(false);
+  }:undefined} />;
   if (!user && landing) return <Landing login={() => {setMode("login");setLanding(false);}} enroll={registration ? choice=>{
     setError("");setMode(choice==="create"?"register-family":"join-family");setLanding(false);
   } : undefined} />;

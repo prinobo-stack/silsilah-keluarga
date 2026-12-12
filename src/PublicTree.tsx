@@ -34,5 +34,5 @@ export function PublicTree({login,shareToken}:{login:()=>void;shareToken?:string
   void openWorkspace().then(()=>{if(active)void refresh();}).catch(()=>{if(active)setError('Pohon belum bisa dibuka.');});const timer=setInterval(()=>{if(!document.hidden)void refresh();},30000);
   return()=>{active=false;clearInterval(timer);};
  },[shareToken]);
- return <><aside className="draft-banner"><strong>Pengunjung · lihat saja</strong><p>Masuk dengan akun keluarga untuk mengajukan perubahan.</p><button className="secondary" onClick={login}>Masuk akun keluarga</button></aside>{error&&<p role="alert" className="error">{error}</p>}{ready?<App readOnly publicView />:<p role="status">{error?'Coba muat ulang saat server terhubung.':'Memuat pohon keluarga…'}</p>}</>;
+ return <><aside className="draft-banner"><strong>Pengunjung · lihat saja</strong><p>Masuk dengan akun keluarga untuk mengajukan perubahan.</p><button className="secondary" onClick={login}>Masuk akun keluarga</button> <a href="/#pohon-publik" onClick={e=>{e.preventDefault();window.location.hash="#pohon-publik";window.location.reload();}}>Daftar pohon publik</a></aside>{error&&<p role="alert" className="error">{error}</p>}{ready?<App readOnly publicView />:<p role="status">{error?'Coba muat ulang saat server terhubung.':'Memuat pohon keluarga…'}</p>}</>;
 }

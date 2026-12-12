@@ -179,7 +179,8 @@ export async function createFamilyServer(options: {
     ALTER TABLE public.silsilah_spaces ADD COLUMN IF NOT EXISTS share_allowed BOOLEAN NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS share_photos BOOLEAN NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS share_nicknames BOOLEAN NOT NULL DEFAULT false,
-      ADD COLUMN IF NOT EXISTS share_token TEXT;
+      ADD COLUMN IF NOT EXISTS share_token TEXT,
+      ADD COLUMN IF NOT EXISTS share_listed BOOLEAN NOT NULL DEFAULT false;
     CREATE UNIQUE INDEX IF NOT EXISTS silsilah_spaces_share_token_idx ON public.silsilah_spaces(share_token)
       WHERE share_token IS NOT NULL`).catch(e=>{ directoryReady=undefined; throw e; });
   // Optional registration starts only on an already-initialized installation.
@@ -253,6 +254,7 @@ export async function createFamilyServer(options: {
     });
     res.end(JSON.stringify(value));
   };
+  let legacyListing:{revision:number;name:string}|undefined;
   let publicCache: {policy:string; revision: number; bytes: Promise<Uint8Array>} | undefined;
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader("Cache-Control", "no-store");
@@ -350,7 +352,7 @@ export async function createFamilyServer(options: {
         try {
           const deleting = d.action === "delete";
           const changed = await db.prepare(deleting
-            ? "UPDATE public.silsilah_spaces SET deleted_at=now(), share_token=NULL WHERE code=? AND deleted_at IS NULL"
+            ? "UPDATE public.silsilah_spaces SET deleted_at=now(), share_token=NULL, share_listed=false WHERE code=? AND deleted_at IS NULL"
             : "UPDATE public.silsilah_spaces SET deleted_at=NULL WHERE code=? AND deleted_at IS NOT NULL").run(d.code);
           if (changed.changes !== 1) fail(404,"Keluarga tidak ditemukan atau statusnya sudah berubah.");
           if (deleting) await db.inFamily(d.code,async()=>{ await db.exec("DELETE FROM __space__.sessions"); });
@@ -368,8 +370,10 @@ export async function createFamilyServer(options: {
         await initDirectory();
         const r=await db.prepare(`UPDATE public.silsilah_spaces SET share_allowed=?,share_photos=?,share_nicknames=?,
           share_token=CASE WHEN ? AND share_allowed AND share_photos=? AND share_nicknames=?
-          THEN share_token ELSE NULL END WHERE code=? AND deleted_at IS NULL`)
-          .run(policy.enabled,policy.photos,policy.nicknames,policy.enabled,policy.photos,policy.nicknames,d.code);
+          THEN share_token ELSE NULL END,
+          share_listed=CASE WHEN ? AND share_allowed AND share_photos=? AND share_nicknames=?
+          THEN share_listed ELSE false END WHERE code=? AND deleted_at IS NULL`)
+          .run(policy.enabled,policy.photos,policy.nicknames,policy.enabled,policy.photos,policy.nicknames,policy.enabled,policy.photos,policy.nicknames,d.code);
         if (r.changes!==1) fail(404,"Keluarga tidak ditemukan.");
         return respond(res,200,{ok:true});
       }
@@ -378,16 +382,44 @@ export async function createFamilyServer(options: {
         if (!code) fail(403,"Khusus admin ruang keluarga.");
         await auth(req,"owner");
         await initDirectory();
-        const load=()=>db.prepare("SELECT share_allowed,share_photos,share_nicknames,share_token FROM public.silsilah_spaces WHERE code=? AND deleted_at IS NULL").get(code);
+        const load=()=>db.prepare("SELECT share_allowed,share_photos,share_nicknames,share_token,share_listed FROM public.silsilah_spaces WHERE code=? AND deleted_at IS NULL").get(code);
         if (method === "POST") {
           const d=await json(req);
-          if (typeof d.enabled!=="boolean") fail(400,"Pilihan berbagi tidak valid.");
           const row=await load();
-          if (!row || (d.enabled && !row.share_allowed)) fail(403,"Super Admin belum memberi izin berbagi.");
-          await db.prepare(`UPDATE public.silsilah_spaces SET share_token=CASE WHEN ? THEN COALESCE(share_token,?) ELSE NULL END
-            WHERE code=? AND deleted_at IS NULL`).run(d.enabled,secret(),code);
+          const enabled=typeof d.enabled==="boolean", listing=typeof d.listed==="boolean";
+          if(enabled===listing || Object.keys(d).length!==1) fail(400,"Pilihan berbagi tidak valid.");
+          if (!row || ((d.enabled===true || d.listed===true) && !row.share_allowed)) fail(403,"Super Admin belum memberi izin berbagi.");
+          if (listing) {
+            if (d.listed && !row.share_token) fail(400,"Buat tautan lihat pohon terlebih dahulu.");
+            await db.prepare("UPDATE public.silsilah_spaces SET share_listed=? WHERE code=? AND deleted_at IS NULL").run(d.listed,code);
+          } else {
+            await db.prepare(`UPDATE public.silsilah_spaces SET share_token=CASE WHEN ? THEN COALESCE(share_token,?) ELSE NULL END,
+              share_listed=CASE WHEN ? THEN share_listed ELSE false END WHERE code=? AND deleted_at IS NULL`)
+              .run(d.enabled,secret(),d.enabled,code);
+          }
         }
         return respond(res,200,await load());
+      }
+      if (method === "GET" && path === "/api/public/families") {
+        if (db.familyCode()) fail(403,"Buka daftar sebagai pengunjung.");
+        await initDirectory();
+        const rows=await db.prepare(`SELECT name,share_token FROM public.silsilah_spaces
+          WHERE deleted_at IS NULL AND share_allowed=true AND share_listed=true AND share_token IS NOT NULL
+          ORDER BY lower(name),code LIMIT 500`).all();
+        const trees=rows.map(r=>({name:String(r.name),href:"#pohon-bersama="+String(r.share_token)}));
+        // Legacy main tree is discoverable only after an explicit publish setting.
+        const stored=await db.prepare("SELECT config FROM __space__.public_privacy WHERE id=1").get();
+        if(stored && parsePublicPrivacy(JSON.parse(stored.config)).enabled){
+          const main=await db.prepare("SELECT revision,full_zip FROM __space__.family WHERE id=1").get();
+          if(main && legacyListing?.revision!==main.revision){
+            const tree=(await inspectBackup(main.full_zip)).state;
+            legacyListing={revision:main.revision,name:tree.persons.some(p=>!p.deletedAt)?tree.familyName.trim():""};
+          }
+          if(main && legacyListing?.name)trees.push({name:legacyListing.name,href:"#pohon-utama"});
+        }
+        trees.sort((a,b)=>a.name.localeCompare(b.name,"id"));
+        res.setHeader("X-Robots-Tag","noindex, nofollow");
+        return respond(res,200,{trees});
       }
       if (method === "GET" && path === "/api/shared-tree") {
         const token=req.headers["x-silsilah-share"];
