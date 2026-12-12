@@ -26,6 +26,10 @@ import { createBackup, inspectBackup } from "../src/backup.ts";
 const scrypt = promisify(scryptCallback);
 const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
+function parseSharingPolicy(d: Record<string, unknown>) {
+  try { return parsePublicPrivacy({enabled:d.enabled,photos:d.photos,nicknames:d.nicknames}); }
+  catch { fail(400,"Pengaturan berbagi tidak valid."); }
+}
 const MAX_ZIP = 64 * 1024 * 1024;
 type Role = "owner" | "editor" | "viewer";
 interface User {
@@ -171,7 +175,13 @@ export async function createFamilyServer(options: {
   const initDirectory = () => directoryReady ??= db.exec(`CREATE TABLE IF NOT EXISTS public.silsilah_spaces(
     code TEXT PRIMARY KEY CHECK (code ~ '^[a-f0-9]{12}$'), name TEXT NOT NULL,
     owner_name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), deleted_at TIMESTAMPTZ);
-    ALTER TABLE public.silsilah_spaces ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ`).catch(e=>{ directoryReady=undefined; throw e; });
+    ALTER TABLE public.silsilah_spaces ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+    ALTER TABLE public.silsilah_spaces ADD COLUMN IF NOT EXISTS share_allowed BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS share_photos BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS share_nicknames BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS share_token TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS silsilah_spaces_share_token_idx ON public.silsilah_spaces(share_token)
+      WHERE share_token IS NOT NULL`).catch(e=>{ directoryReady=undefined; throw e; });
   // Optional registration starts only on an already-initialized installation.
   const registrationOpen = async () => options.enableFamilyRegistration === true &&
     Boolean(await db.prepare("SELECT 1 FROM public.users WHERE role='owner' AND active=1 AND has_database_privilege(current_database(),'CREATE') LIMIT 1").get());
@@ -340,7 +350,7 @@ export async function createFamilyServer(options: {
         try {
           const deleting = d.action === "delete";
           const changed = await db.prepare(deleting
-            ? "UPDATE public.silsilah_spaces SET deleted_at=now() WHERE code=? AND deleted_at IS NULL"
+            ? "UPDATE public.silsilah_spaces SET deleted_at=now(), share_token=NULL WHERE code=? AND deleted_at IS NULL"
             : "UPDATE public.silsilah_spaces SET deleted_at=NULL WHERE code=? AND deleted_at IS NOT NULL").run(d.code);
           if (changed.changes !== 1) fail(404,"Keluarga tidak ditemukan atau statusnya sudah berubah.");
           if (deleting) await db.inFamily(d.code,async()=>{ await db.exec("DELETE FROM __space__.sessions"); });
@@ -349,13 +359,60 @@ export async function createFamilyServer(options: {
         } catch(e) { await db.exec("ROLLBACK"); throw e; }
         return respond(res,200,{ok:true});
       }
+      if (method === "POST" && path === "/api/platform/families/sharing") {
+        if (db.familyCode() || !options.enableFamilyRegistration) fail(403,"Khusus Super Admin.");
+        await auth(req,"owner");
+        const d=await json(req);
+        const policy=parseSharingPolicy(d);
+        if (!isFamilyCode(d.code)) fail(400,"Kode keluarga tidak valid.");
+        await initDirectory();
+        const r=await db.prepare(`UPDATE public.silsilah_spaces SET share_allowed=?,share_photos=?,share_nicknames=?,
+          share_token=CASE WHEN ? AND share_allowed AND share_photos=? AND share_nicknames=?
+          THEN share_token ELSE NULL END WHERE code=? AND deleted_at IS NULL`)
+          .run(policy.enabled,policy.photos,policy.nicknames,policy.enabled,policy.photos,policy.nicknames,d.code);
+        if (r.changes!==1) fail(404,"Keluarga tidak ditemukan.");
+        return respond(res,200,{ok:true});
+      }
+      if (path === "/api/family-sharing" && (method === "GET" || method === "POST")) {
+        const code=db.familyCode();
+        if (!code) fail(403,"Khusus admin ruang keluarga.");
+        await auth(req,"owner");
+        await initDirectory();
+        const load=()=>db.prepare("SELECT share_allowed,share_photos,share_nicknames,share_token FROM public.silsilah_spaces WHERE code=? AND deleted_at IS NULL").get(code);
+        if (method === "POST") {
+          const d=await json(req);
+          if (typeof d.enabled!=="boolean") fail(400,"Pilihan berbagi tidak valid.");
+          const row=await load();
+          if (!row || (d.enabled && !row.share_allowed)) fail(403,"Super Admin belum memberi izin berbagi.");
+          await db.prepare(`UPDATE public.silsilah_spaces SET share_token=CASE WHEN ? THEN COALESCE(share_token,?) ELSE NULL END
+            WHERE code=? AND deleted_at IS NULL`).run(d.enabled,secret(),code);
+        }
+        return respond(res,200,await load());
+      }
+      if (method === "GET" && path === "/api/shared-tree") {
+        const token=req.headers["x-silsilah-share"];
+        if (typeof token!=="string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) fail(404,"Tautan pohon tidak tersedia.");
+        await initDirectory();
+        const row=await db.prepare(`SELECT code,share_photos,share_nicknames FROM public.silsilah_spaces
+          WHERE share_token=? AND share_allowed=true AND deleted_at IS NULL`).get(token);
+        if (!row || !isFamilyCode(row.code)) fail(404,"Tautan pohon tidak tersedia.");
+        return await db.inFamily(row.code,async()=>{
+          const saved=await db.prepare("SELECT revision,full_zip FROM __space__.family WHERE id=1").get() as {revision:number;full_zip:Uint8Array}|undefined;
+          const policy={enabled:true,photos:row.share_photos===true,nicknames:row.share_nicknames===true};
+          const full=saved ? await inspectBackup(saved.full_zip) : {state:emptyState(),files:{} as Record<string,string>};
+          const bytes=await createBackup(publicFamily(full.state,policy),async id=>full.files[id]);
+          res.writeHead(200,{"Content-Type":"application/zip","X-Family-Revision":String(saved?.revision??0),
+            "X-Family-Privacy":privacyKey(policy),"X-Robots-Tag":"noindex, nofollow"});
+          res.end(bytes);
+        });
+      }
       if (method === "GET" && path === "/api/platform/families") {
         if (db.familyCode() || !options.enableFamilyRegistration) fail(403,"Khusus Super Admin.");
         await auth(req,"owner");
         await initDirectory();
         const offset=Math.min(100000, Math.max(0, Number(url.searchParams.get("offset")||0) || 0));
         const deleted = url.searchParams.get("deleted") === "1";
-        const rows=await db.prepare("SELECT code,name,owner_name,created_at FROM public.silsilah_spaces WHERE (deleted_at IS NOT NULL)=? ORDER BY created_at DESC,code LIMIT 51 OFFSET ?").all(deleted,Math.floor(offset));
+        const rows=await db.prepare("SELECT code,name,owner_name,created_at,share_allowed,share_photos,share_nicknames FROM public.silsilah_spaces WHERE (deleted_at IS NOT NULL)=? ORDER BY created_at DESC,code LIMIT 51 OFFSET ?").all(deleted,Math.floor(offset));
         return respond(res,200,{rows:rows.slice(0,50),next:rows.length>50?Math.floor(offset)+50:null});
       }
       if (method === "POST" && path === "/api/invites" && db.familyCode()) {

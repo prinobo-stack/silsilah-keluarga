@@ -1,6 +1,7 @@
 import { MemberPassword } from "./AccountSettings";
 import { AccountSettings } from "./AccountSettings";
 import { PublicTree } from "./PublicTree";
+import { PlatformSharing, FamilySharing, type SharingSettings } from "./SharingSettings";
 import Landing from "./Landing";
 import { useEffect, useState, useRef, type FormEvent } from "react";
 import { api, ApiError, setApiAccount, synchronize, waitForSync, type OnlineUser } from "./online";
@@ -28,6 +29,7 @@ export default function OnlineGate() {
     [registration, setRegistration] = useState(false),
     [justEnrolled, setJustEnrolled] = useState(false),
     [busy, setBusy] = useState(false);
+  const [shareToken, setShareToken] = useState(() => /^#pohon-bersama=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1]);
   const [guest, setGuest] = useState(window.location.hash === "#pohon-publik");
   const [landing, setLanding] = useState(!["#masuk", "#bagikan", "#pohon-publik"].includes(window.location.hash));
   function accept(u: OnlineUser) {
@@ -41,6 +43,7 @@ export default function OnlineGate() {
   }
   useEffect(() => {
     void (async () => {
+      if (shareToken) {setReady(true);return;}
       const checkStatus = api("status").catch(()=>null);
       void checkStatus.then(status=>setRegistration(status?.registrationOpen === true));
       // If logout happened while offline, don't silently restore the cached
@@ -138,6 +141,9 @@ export default function OnlineGate() {
         <p>Memeriksa akses keluarga…</p>
       </div>
     );
+  if (shareToken) return <PublicTree shareToken={shareToken} login={()=>{
+    window.history.replaceState(null,"","#masuk");setShareToken(undefined);setLanding(false);
+  }} />;
   if (!user && guest) return <PublicTree login={() => setGuest(false)} />;
   if (!user && landing) return <Landing login={() => {setMode("login");setLanding(false);}} enroll={registration ? choice=>{
     setError("");setMode(choice==="create"?"register-family":"join-family");setLanding(false);
@@ -265,7 +271,7 @@ function FamilyPanel({
     [profiles, setProfiles] = useState<{id:string; name:string; birth:string}[]>([]),
     [audit, setAudit] = useState<any[]>([]);
   const [invite,setInvite]=useState<string>("");
-  const [directory,setDirectory]=useState<{rows:{name:string;owner_name:string;code:string}[];next:number|null}|null>(null);
+  const [directory,setDirectory]=useState<{rows:({name:string;owner_name:string;code:string}&SharingSettings)[];next:number|null}|null>(null);
   const [deletedDirectory, setDeletedDirectory] = useState(false);
   const [familyToDelete, setFamilyToDelete] = useState<string | null>(null);
   const [confirmFamilyCode, setConfirmFamilyCode] = useState("");
@@ -447,6 +453,7 @@ function FamilyPanel({
             {directory && <h3>{deletedDirectory ? "Keluarga terhapus" : "Keluarga aktif"}</h3>}
             {directory && (directory.rows.length ? <ul>{directory.rows.map(f=><li key={f.code}>
               <strong>{f.name}</strong> · Admin: {f.owner_name} · <code>{f.code}</code>
+              {!deletedDirectory && <PlatformSharing family={f} />}
               {deletedDirectory ? <button type="button" className="secondary" disabled={busy} onClick={()=>{
                 if (window.confirm("Pulihkan ruang keluarga "+f.name+" ("+f.code+")?")) void action(()=>changeFamilyStatus(f.code,"restore"));
               }}>Pulihkan</button> : <button type="button" className="secondary" disabled={busy} onClick={()=>{
@@ -468,6 +475,7 @@ function FamilyPanel({
           {user.role === "owner" && (
             <section>
               <h2 id="bagikan-keluarga">Akun dan tautan keluarga</h2>
+              {user.familyCode && <FamilySharing />}
               {user.familyCode && <><button className="secondary" disabled={busy} onClick={()=>void action(async()=>setInvite((await api("invites",{})).code))}>Buat kode undangan</button>
                 {invite && <p>Bagikan kode keluarga <strong>{user.familyCode}</strong> dan kode undangan <input aria-label="Kode undangan" readOnly value={invite} onFocus={e=>e.currentTarget.select()} /> hanya kepada penerima. Berlaku 24 jam dan satu kali pakai.</p>}</>}
               <AccountSettings busy={busy} action={action} refresh={loadMembers} />

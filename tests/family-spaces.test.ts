@@ -74,7 +74,7 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     assert.equal((await request("platform/families")).status,401);
     const directory=await (await request("platform/families",undefined,legacy)).json();
     assert.equal(directory.rows.length,2);
-    assert.deepEqual(directory.rows.map((row:Record<string,unknown>)=>Object.keys(row).sort()),Array(2).fill(["code","created_at","name","owner_name"]));
+    assert.deepEqual(directory.rows.map((row:Record<string,unknown>)=>Object.keys(row).sort()),Array(2).fill(["code","created_at","name","owner_name","share_allowed","share_nicknames","share_photos"]));
     assert.ok(!JSON.stringify(directory).includes("Profil-"));
     const modern=await account(await request("login",{familyCode:a.familyCode,login:"admin",password:pass}),200);
     assert.equal(modern.id,a.id);
@@ -94,12 +94,41 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     assert.equal((await request("join-family",{...join,login:"anggota-lain"})).status,400);
     assert.equal((await request("logout",{},editor)).status,200);
     assert.equal((await request("snapshot",undefined,editor)).status,401);
+    const sharePolicy={code:a.familyCode,enabled:true,photos:false,nicknames:false};
+    const shareAdmin="platform/families/sharing";
+    const shareOwner="family-sharing";
+    const shared=(token:string)=>bridgeRequest(new Request(origin+"/api/shared-tree",{headers:{"X-Silsilah-Share":token}}),"203.0.113.12",app.handleRequest);
+    assert.equal((await request(shareOwner,{enabled:true},a)).status,403);
+    assert.equal((await request(shareAdmin,sharePolicy)).status,401);
+    assert.equal((await request(shareAdmin,sharePolicy,b)).status,403);
+    assert.equal((await request(shareAdmin,sharePolicy,legacy)).status,200);
+    const approved=await (await request(shareOwner,undefined,a)).json();
+    assert.equal(approved.share_allowed,true);
+    assert.equal(approved.share_token,null);
+    assert.equal((await request(shareOwner,{enabled:true},b)).status,403);
+    const published=await (await request(shareOwner,{enabled:true},a)).json();
+    assert.match(published.share_token,/^[A-Za-z0-9_-]{43}$/);
+    const sharedResponse=await shared(published.share_token);
+    assert.equal(sharedResponse.status,200);
+    assert.match(sharedResponse.headers.get("cache-control")??"",/no-store/);
+    const sanitized=(await inspectBackup(new Uint8Array(await sharedResponse.arrayBuffer()))).state;
+    assert.ok(sanitized.persons.some(p=>p.name==="Profil-Mawar-Fiktif"));
+    assert.ok(!sanitized.persons.some(p=>p.name==="Profil-Melati-Fiktif"));
+    assert.ok(sanitized.persons.every(p=>!p.nickname&&!p.photoId&&!p.address&&!p.nik&&!p.birth&&!p.notes));
+    assert.equal((await request(shareAdmin,{...sharePolicy,nicknames:true},legacy)).status,200);
+    assert.equal((await shared(published.share_token)).status,404);
+    const renewed=await (await request(shareOwner,{enabled:true},a)).json();
+    assert.notEqual(renewed.share_token,published.share_token);
+    assert.equal((await request(shareOwner,{enabled:false},a)).status,200);
+    assert.equal((await shared(renewed.share_token)).status,404);
+    const latest=await (await request(shareOwner,{enabled:true},a)).json();
     const remove = {code:a.familyCode,action:"delete",confirmCode:a.familyCode};
     const archiveRoute="platform/families/status";
     assert.equal((await request(archiveRoute,remove)).status,401);
     assert.equal((await request(archiveRoute,remove,b)).status,403);
     assert.equal((await request(archiveRoute,{...remove,confirmCode:b.familyCode},legacy)).status,400);
     assert.equal((await request(archiveRoute,remove,legacy)).status,200);
+    assert.equal((await shared(latest.share_token)).status,404);
     assert.equal((await request(archiveRoute,remove,legacy)).status,404);
     assert.equal((await request("me",undefined,a)).status,401);
     assert.equal((await request("snapshot",undefined,a)).status,401);
@@ -118,6 +147,7 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     assert.ok((await read(restored)).includes("Profil-Mawar-Fiktif"));
     const afterRestore=await (await request("platform/families?deleted=1",undefined,legacy)).json();
     assert.deepEqual(afterRestore.rows,[]);
+    assert.equal((await shared(latest.share_token)).status,404);
   }finally{
     await new Promise<void>((resolve,reject)=>app.close(e=>e?reject(e):resolve()));
   }
