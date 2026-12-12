@@ -2,6 +2,8 @@ import { MemberPassword } from "./AccountSettings";
 import { AccountSettings } from "./AccountSettings";
 import { PublicTree } from "./PublicTree";
 import { PublicDirectory } from "./PublicDirectory";
+import { VisitorFrame } from "./VisitorFrame";
+import { Globe2, LockKeyhole, Waypoints } from "lucide-react";
 import { PlatformSharing, FamilySharing, type SharingSettings } from "./SharingSettings";
 import Landing from "./Landing";
 import { useEffect, useState, useRef, type FormEvent } from "react";
@@ -150,7 +152,11 @@ export default function OnlineGate() {
     window.history.replaceState(null,"","#masuk");setShareToken(undefined);setLanding(false);
   }} />;
   if (mainPublic) return <PublicTree login={()=>{window.history.replaceState(null,"","#masuk");setMainPublic(false);}} />;
-  if (!user && guest) return <PublicDirectory login={()=>{
+  function goHome(){
+    window.history.replaceState(null,"",window.location.pathname+window.location.search);
+    setGuest(false);setLanding(true);setMode("login");setError("");
+  }
+  if (!user && guest) return <PublicDirectory home={goHome} login={()=>{
     window.history.replaceState(null,"","#masuk");setGuest(false);
   }} create={registration?()=>{
     window.history.replaceState(null,"","#masuk");setMode("register-family");setGuest(false);
@@ -186,15 +192,20 @@ export default function OnlineGate() {
     );
   const enrolling=mode==="register-family" || mode==="join-family";
   return (
-    <main className="login-page">
-      <section className="card login-card">
-        <span className="login-tree">♧</span>
-        <h1>Silsilah Bersama</h1>
-        <p>Pohon keluarga, cerita yang saling terhubung.</p>
-        <button className="secondary" onClick={() => setLanding(true)}>Kembali ke beranda</button>
-        {!enrolling && <button className="secondary" onClick={() => setGuest(true)}>Lihat pohon yang dibagikan</button>}
-        <h2>{setup ? "Aktifkan akun admin pertama" : mode==="register-family" ? "Buat Silsilah Keluarga" : mode==="join-family" ? "Gabung lewat Undangan" : "Masuk akun keluarga"}</h2>
-        <form onSubmit={submit}>
+    <VisitorFrame home={setup ? undefined : goHome}>
+      <div className="sl-entry sl-entry-login">
+      <div className="sl-intro sl-entry-intro">
+        <p className="sl-kicker"><LockKeyhole size={16} aria-hidden="true" /> RUANG KELUARGA</p>
+        <h1>Kembali ke <em>pohon keluarga.</em></h1>
+        <p className="sl-lead">Lanjutkan cerita keluarga dari generasi ke generasi, di ruang yang bisa dibuka oleh anggota yang diberi akses.</p>
+        {!enrolling && !setup && <button type="button" className="sl-btn sl-outline" onClick={() => {
+          window.history.replaceState(null,"","#pohon-publik");setGuest(true);
+        }}><Globe2 size={17} aria-hidden="true" /> Lihat pohon yang dibagikan</button>}
+      </div>
+      <section className="sl-access-card" aria-labelledby="sl-access-title">
+        <div className="sl-entry-icon"><Waypoints size={22} aria-hidden="true" /></div>
+        <h2 id="sl-access-title">{setup ? "Aktifkan akun admin pertama" : mode==="register-family" ? "Buat Silsilah Keluarga" : mode==="join-family" ? "Gabung lewat Undangan" : "Masuk akun keluarga"}</h2>
+        <form className="sl-access-form" onSubmit={submit}>
           {setup && <>
             <label>Nama lengkap<input name="name" required maxLength={100} autoComplete="name" /></label>
             <label>Token aktivasi server<input name="code" type="password" required minLength={32} autoComplete="off" spellCheck={false} /></label>
@@ -230,7 +241,7 @@ export default function OnlineGate() {
                 mode === "login" ? "current-password" : "new-password"
               }
             />
-            <small>Minimal 12 karakter.</small>
+            {mode!=="login" && <small>Minimal 12 karakter.</small>}
           </label>
           {enrolling && <label>Ulangi kata sandi<input name="passwordConfirmation" type="password" autoComplete="new-password" minLength={12} maxLength={128} required /></label>}
           {error && (
@@ -238,7 +249,7 @@ export default function OnlineGate() {
               {error}
             </p>
           )}
-          <button className="primary full" disabled={busy}>
+          <button className="sl-btn sl-primary" disabled={busy}>
             {busy
               ? "Memproses…"
               : mode === "login"
@@ -250,7 +261,8 @@ export default function OnlineGate() {
           {enrolling ? "Pohon keluarga baru hanya dapat dilihat oleh akun yang diberi akses." : "Gunakan kode keluarga jika akun dibuat di ruang keluarga baru."}
         </p>
       </section>
-    </main>
+      </div>
+    </VisitorFrame>
   );
 }
 

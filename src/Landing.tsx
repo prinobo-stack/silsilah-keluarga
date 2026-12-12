@@ -5,7 +5,7 @@ import { demoRelationship, people } from "./demo-family";
 
 type Choice = "create" | "invite";
 
-function Mark() {
+export function Mark() {
   return <svg className="sl-logo" width="48" height="48" viewBox="0 0 48 48" aria-hidden="true">
     <path d="M24 43V24m0 11L13 24m11 7 11-10m-11 3V12m-5 31h10" fill="none" stroke="#685032" strokeWidth="3.5" strokeLinecap="round"/>
     <g fill="#2d7245"><ellipse cx="24" cy="9" rx="4" ry="7"/><ellipse cx="15" cy="13" rx="4" ry="6" transform="rotate(-30 15 13)"/><ellipse cx="34" cy="12" rx="4" ry="6" transform="rotate(30 34 12)"/><ellipse cx="8" cy="20" rx="4" ry="6" transform="rotate(-52 8 20)"/><ellipse cx="39" cy="20" rx="4" ry="6" transform="rotate(52 39 20)"/></g>

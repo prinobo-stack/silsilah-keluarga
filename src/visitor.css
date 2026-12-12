@@ -1,0 +1,23 @@
+.sl-visitor .sl-header button,.sl-visitor .sl-btn{gap:.45rem}
+.sl-entry{display:grid; grid-template-columns:minmax(0,.94fr) minmax(0,1.06fr); align-items:start; gap:clamp(1rem,6vw,5rem); max-width:1030px; margin:auto; padding:clamp(1.3rem,5vw,4rem) 0}
+.sl-entry-intro{padding-top:clamp(.25rem,3vw,2.6rem)}
+.sl-entry-intro .sl-kicker{display:flex;align-items:center;gap:.55rem;margin-bottom:.8rem}
+.sl-entry-intro h1{font-size:clamp(2.05rem,5.5vw,4.35rem)}
+.sl-entry-intro .sl-lead{max-width:36ch}
+.sl-access-card{min-width:0;background:#fffdf4;border:1px solid #ffffffd9;border-radius:1.4rem;padding:clamp(1rem,3.8vw,2rem);box-shadow:0 15px 45px #1f4e3225}
+.sl-access-card h2{margin:.65rem 0 1rem;color:#163b29;font-size:clamp(1.25rem,3.3vw,1.9rem);line-height:1.12;letter-spacing:-.025em}
+.sl-entry-icon,.sl-family-emblem{display:grid;place-items:center;background:#ddefd4;color:#215b39;border-radius:.8rem;width:2.6rem;height:2.6rem}
+.sl-access-form{display:grid;gap:.85rem}
+.sl-access-form label{display:grid;gap:.3rem;color:#254634;font-weight:700}
+.sl-access-form small,.sl-access-card .muted{color:#45614e}
+.sl-access-form input{border:1px solid #a4baaa;background:#fff;color:#153926;width:100%;min-width:0;min-height:46px;border-radius:.65rem;padding:.65rem .75rem;font:inherit;font-weight:500}
+.sl-access-form button{width:100%}
+.sl-empty-card{display:grid;justify-items:start;gap:.65rem;background:#edf5e5;border-radius:.9rem;padding:1rem;color:#234c33}
+.sl-empty-card p{margin:0}
+.sl-family-cards{list-style:none;padding:0;margin:0;display:grid;gap:.6rem}
+.sl-family-cards a{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.65rem;align-items:center;padding:.7rem;background:#edf5e5;border:1px solid #b9d2b6;border-radius:.85rem;text-decoration:none;color:#163d2a;min-height:56px}
+.sl-family-cards a:hover{background:#e1f0d9;border-color:#427853}
+.sl-family-cards strong,.sl-family-cards small{display:block;overflow-wrap:anywhere}
+.sl-family-cards small{margin-top:.12rem;color:#3e634b}
+@media(max-width:760px){.sl-entry{grid-template-columns:minmax(0,1fr);gap:1rem}.sl-entry-intro{padding:0}.sl-entry-intro .sl-lead{margin:.75rem 0}.sl-access-card{border-radius:1rem}.sl-entry-intro h1{line-height:1.07}.sl-visitor .sl-brand{max-width:64%}}
+@media(prefers-color-scheme:dark){.sl-access-card{color:#123c28}.sl-access-form input{color-scheme:light}.sl-visitor .error-text{color:#922a23}}
