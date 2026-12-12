@@ -94,6 +94,30 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     assert.equal((await request("join-family",{...join,login:"anggota-lain"})).status,400);
     assert.equal((await request("logout",{},editor)).status,200);
     assert.equal((await request("snapshot",undefined,editor)).status,401);
+    const remove = {code:a.familyCode,action:"delete",confirmCode:a.familyCode};
+    const archiveRoute="platform/families/status";
+    assert.equal((await request(archiveRoute,remove)).status,401);
+    assert.equal((await request(archiveRoute,remove,b)).status,403);
+    assert.equal((await request(archiveRoute,{...remove,confirmCode:b.familyCode},legacy)).status,400);
+    assert.equal((await request(archiveRoute,remove,legacy)).status,200);
+    assert.equal((await request(archiveRoute,remove,legacy)).status,404);
+    assert.equal((await request("me",undefined,a)).status,401);
+    assert.equal((await request("snapshot",undefined,a)).status,401);
+    assert.equal((await request("login",{familyCode:a.familyCode,login:"admin",password:pass})).status,401);
+    assert.equal((await request("join-family",{...join,login:"anggota-setelah-hapus"})).status,400);
+    assert.ok((await read(b)).includes("Profil-Melati-Fiktif"));
+    assert.ok((await read(legacy)).includes("Profil-Lama-Fiktif"));
+    const active = await (await request("platform/families",undefined,legacy)).json();
+    const deleted = await (await request("platform/families?deleted=1",undefined,legacy)).json();
+    assert.deepEqual(active.rows.map((r:{code:string})=>r.code),[b.familyCode]);
+    assert.deepEqual(deleted.rows.map((r:{code:string})=>r.code),[a.familyCode]);
+    assert.equal((await request(archiveRoute,{code:a.familyCode,action:"restore"},b)).status,403);
+    assert.equal((await request(archiveRoute,{code:a.familyCode,action:"restore"},legacy)).status,200);
+    assert.equal((await request("snapshot",undefined,a)).status,401);
+    const restored=await account(await request("login",{familyCode:a.familyCode,login:"admin",password:pass}),200);
+    assert.ok((await read(restored)).includes("Profil-Mawar-Fiktif"));
+    const afterRestore=await (await request("platform/families?deleted=1",undefined,legacy)).json();
+    assert.deepEqual(afterRestore.rows,[]);
   }finally{
     await new Promise<void>((resolve,reject)=>app.close(e=>e?reject(e):resolve()));
   }

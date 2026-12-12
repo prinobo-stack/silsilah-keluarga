@@ -170,7 +170,8 @@ export async function createFamilyServer(options: {
   let directoryReady: Promise<unknown> | undefined;
   const initDirectory = () => directoryReady ??= db.exec(`CREATE TABLE IF NOT EXISTS public.silsilah_spaces(
     code TEXT PRIMARY KEY CHECK (code ~ '^[a-f0-9]{12}$'), name TEXT NOT NULL,
-    owner_name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`).catch(e=>{ directoryReady=undefined; throw e; });
+    owner_name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(), deleted_at TIMESTAMPTZ);
+    ALTER TABLE public.silsilah_spaces ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ`).catch(e=>{ directoryReady=undefined; throw e; });
   // Optional registration starts only on an already-initialized installation.
   const registrationOpen = async () => options.enableFamilyRegistration === true &&
     Boolean(await db.prepare("SELECT 1 FROM public.users WHERE role='owner' AND active=1 AND has_database_privilege(current_database(),'CREATE') LIMIT 1").get());
@@ -326,12 +327,35 @@ export async function createFamilyServer(options: {
         } catch(e) {await db.exec("ROLLBACK");throw e;}
         return respond(res,201,{user:{id,login,name,role:"owner",familyCode:code}});
       }
+      if (method === "POST" && path === "/api/platform/families/status") {
+        if (db.familyCode() || !options.enableFamilyRegistration) fail(403,"Khusus Super Admin.");
+        const admin = await auth(req,"owner");
+        const d = await json(req);
+        if (!isFamilyCode(d.code) || (d.action !== "delete" && d.action !== "restore"))
+          fail(400,"Pilihan keluarga tidak valid.");
+        if (d.action === "delete" && d.confirmCode !== d.code)
+          fail(400,"Ketik kode keluarga yang tepat untuk mengonfirmasi.");
+        await initDirectory();
+        await db.exec("BEGIN IMMEDIATE");
+        try {
+          const deleting = d.action === "delete";
+          const changed = await db.prepare(deleting
+            ? "UPDATE public.silsilah_spaces SET deleted_at=now() WHERE code=? AND deleted_at IS NULL"
+            : "UPDATE public.silsilah_spaces SET deleted_at=NULL WHERE code=? AND deleted_at IS NOT NULL").run(d.code);
+          if (changed.changes !== 1) fail(404,"Keluarga tidak ditemukan atau statusnya sudah berubah.");
+          if (deleting) await db.inFamily(d.code,async()=>{ await db.exec("DELETE FROM __space__.sessions"); });
+          await audit(admin.id,(deleting ? "archive-family:" : "restore-family:")+d.code);
+          await db.exec("COMMIT");
+        } catch(e) { await db.exec("ROLLBACK"); throw e; }
+        return respond(res,200,{ok:true});
+      }
       if (method === "GET" && path === "/api/platform/families") {
         if (db.familyCode() || !options.enableFamilyRegistration) fail(403,"Khusus Super Admin.");
         await auth(req,"owner");
         await initDirectory();
         const offset=Math.min(100000, Math.max(0, Number(url.searchParams.get("offset")||0) || 0));
-        const rows=await db.prepare("SELECT code,name,owner_name,created_at FROM public.silsilah_spaces ORDER BY created_at DESC,code LIMIT 51 OFFSET ?").all(Math.floor(offset));
+        const deleted = url.searchParams.get("deleted") === "1";
+        const rows=await db.prepare("SELECT code,name,owner_name,created_at FROM public.silsilah_spaces WHERE (deleted_at IS NOT NULL)=? ORDER BY created_at DESC,code LIMIT 51 OFFSET ?").all(deleted,Math.floor(offset));
         return respond(res,200,{rows:rows.slice(0,50),next:rows.length>50?Math.floor(offset)+50:null});
       }
       if (method === "POST" && path === "/api/invites" && db.familyCode()) {
@@ -349,7 +373,7 @@ export async function createFamilyServer(options: {
         if(!isFamilyCode(d.familyCode) || typeof d.code!=="string" || !/^[a-zA-Z0-9_-]{43}$/.test(d.code))
           fail(400,"Kode keluarga atau kode undangan tidak valid.");
         await initDirectory();
-        if (!(await db.prepare("SELECT 1 FROM public.silsilah_spaces WHERE code=?").get(d.familyCode)))
+        if (!(await db.prepare("SELECT 1 FROM public.silsilah_spaces WHERE code=? AND deleted_at IS NULL").get(d.familyCode)))
           fail(400,"Kode keluarga atau kode undangan tidak valid.");
         const name=text(d.name,100), login=text(d.login,120).toLowerCase();
         if(!/^[a-z0-9@._+-]{3,120}$/.test(login)) fail(400,"Nama akun tidak valid.");
@@ -455,7 +479,7 @@ export async function createFamilyServer(options: {
             const code = String(data.familyCode).trim().toLowerCase();
             if(!isFamilyCode(code)) fail(400,"Kode keluarga tidak valid.");
             await initDirectory();
-            if(!(await db.prepare("SELECT 1 FROM public.silsilah_spaces WHERE code=?").get(code))) {
+            if(!(await db.prepare("SELECT 1 FROM public.silsilah_spaces WHERE code=? AND deleted_at IS NULL").get(code))) {
               await passwordHash(pass,"unknown-account-salt");
               fail(401,"Kode keluarga, nama akun, atau kata sandi salah.");
             }
@@ -985,7 +1009,7 @@ export async function createFamilyServer(options: {
         if(!code) return handle(req,res);
         // A selector is never authority: all scoped reads still require a valid token in that schema.
         await initDirectory();
-        if(!(await db.prepare("SELECT 1 FROM public.silsilah_spaces WHERE code=?").get(code)))
+        if(!(await db.prepare("SELECT 1 FROM public.silsilah_spaces WHERE code=? AND deleted_at IS NULL").get(code)))
           return respond(res,401,{error:"Sesi keluarga tidak valid. Silakan masuk kembali."});
         return db.inFamily(code,()=>handle(req,res));
       },api);

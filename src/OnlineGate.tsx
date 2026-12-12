@@ -266,7 +266,24 @@ function FamilyPanel({
     [audit, setAudit] = useState<any[]>([]);
   const [invite,setInvite]=useState<string>("");
   const [directory,setDirectory]=useState<{rows:{name:string;owner_name:string;code:string}[];next:number|null}|null>(null);
-  async function loadDirectory(offset=0) {setDirectory(await api("platform/families?offset="+offset));}
+  const [deletedDirectory, setDeletedDirectory] = useState(false);
+  const [familyToDelete, setFamilyToDelete] = useState<string | null>(null);
+  const [confirmFamilyCode, setConfirmFamilyCode] = useState("");
+  const [directoryNote, setDirectoryNote] = useState("");
+  async function loadDirectory(offset=0, deleted=deletedDirectory) {
+    const result = await api("platform/families?offset="+offset+(deleted ? "&deleted=1" : ""));
+    setDirectory(result);
+    setDeletedDirectory(deleted);
+    setFamilyToDelete(null);
+    setConfirmFamilyCode("");
+  }
+  async function changeFamilyStatus(code: string, operation: "delete" | "restore") {
+    await api("platform/families/status",{code,action:operation,confirmCode:confirmFamilyCode.trim()});
+    setDirectoryNote(operation === "delete" ? "Keluarga dihapus dari daftar aktif. Akses online ditutup; data bisa dipulihkan." : "Keluarga dipulihkan. Anggota dapat masuk kembali.");
+    setDirectory(null);
+    setFamilyToDelete(null);
+    await loadDirectory();
+  }
   useEffect(() => {
     const open = () => {if(panel.current)panel.current.open=true;window.setTimeout(()=>document.getElementById("bagikan-keluarga")?.scrollIntoView({behavior:"smooth"}),0);};
     window.addEventListener("family-share-open",open);
@@ -424,8 +441,28 @@ function FamilyPanel({
           {user.platformAdmin && <section>
             <h2>Super Admin · Daftar keluarga</h2>
             <p className="muted">Daftar ruang dan adminnya saja. Isi pohon dan foto keluarga tidak ditampilkan.</p>
-            <button className="secondary" disabled={busy} onClick={()=>void action(()=>loadDirectory())}>Lihat daftar keluarga</button>
-            {directory && (directory.rows.length ? <ul>{directory.rows.map(f=><li key={f.code}><strong>{f.name}</strong> · Admin: {f.owner_name} · {f.code}</li>)}</ul> : <p>Belum ada keluarga baru.</p>)}
+            <button className="secondary" disabled={busy} onClick={()=>void action(()=>loadDirectory(0,false))}>Lihat daftar keluarga</button>
+            <button className="secondary" disabled={busy} onClick={()=>void action(()=>loadDirectory(0,!deletedDirectory))}>{deletedDirectory ? "Lihat keluarga aktif" : "Lihat keluarga terhapus"}</button>
+            {directoryNote && <p role="status">{directoryNote}</p>}
+            {directory && <h3>{deletedDirectory ? "Keluarga terhapus" : "Keluarga aktif"}</h3>}
+            {directory && (directory.rows.length ? <ul>{directory.rows.map(f=><li key={f.code}>
+              <strong>{f.name}</strong> · Admin: {f.owner_name} · <code>{f.code}</code>
+              {deletedDirectory ? <button type="button" className="secondary" disabled={busy} onClick={()=>{
+                if (window.confirm("Pulihkan ruang keluarga "+f.name+" ("+f.code+")?")) void action(()=>changeFamilyStatus(f.code,"restore"));
+              }}>Pulihkan</button> : <button type="button" className="secondary" disabled={busy} onClick={()=>{
+                setFamilyToDelete(f.code); setConfirmFamilyCode(""); setDirectoryNote("");
+              }}>Hapus Keluarga</button>}
+              {!deletedDirectory && familyToDelete === f.code && <div>
+                <p>Akses online semua akun di ruang ini ditutup. Pohon dan foto tidak dihapus permanen.</p>
+                <label>Untuk mengonfirmasi, ketik kode <code>{f.code}</code>
+                  <input value={confirmFamilyCode} onChange={e=>setConfirmFamilyCode(e.target.value)}
+                    autoComplete="off" autoCapitalize="none" spellCheck={false} disabled={busy} />
+                </label>
+                <button type="button" className="secondary" disabled={busy || confirmFamilyCode.trim() !== f.code}
+                  onClick={()=>void action(()=>changeFamilyStatus(f.code,"delete"))}>Konfirmasi hapus</button>
+                <button type="button" className="secondary" disabled={busy} onClick={()=>{setFamilyToDelete(null); setConfirmFamilyCode("");}}>Batal</button>
+              </div>}
+            </li>)}</ul> : <p>{deletedDirectory ? "Belum ada keluarga terhapus." : "Belum ada keluarga baru."}</p>)}
             {directory?.next != null && <button className="secondary" disabled={busy} onClick={()=>void action(()=>loadDirectory(directory.next!))}>Halaman berikutnya</button>}
           </section>}
           {user.role === "owner" && (
