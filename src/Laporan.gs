@@ -164,7 +164,10 @@ function isiLaporan_(sheet,rows,index) {
     .setVerticalAlignment("middle").setWrap(true).setFontColor("#183b36")
     .setBackgrounds(rows.map((_,i)=>Array(width).fill(i%2?"#ffffff":"#edf5f2")));
   if (previous>n) sheet.getRange(n+1,1,previous-n,width).clearContent();
-  sheet.setTabColor(color).setFrozenRows(1).setFrozenColumns(1).setHiddenGridlines(true);
+  sheet.setTabColor(color);
+  sheet.setFrozenRows(1);
+  sheet.setFrozenColumns(1);
+  sheet.setHiddenGridlines(true);
   sheet.getRange(1,1,1,width).setBackground(color).setFontColor("#ffffff").setFontWeight("bold");
   sheet.setRowHeight(1,40);
   for (let i=0;i<width;i++) {
