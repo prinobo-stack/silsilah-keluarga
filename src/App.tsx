@@ -1,3 +1,4 @@
+import {InviteSender} from "./WhatsAppInvite";
 import {flushSync} from "react-dom";
 import TreeMemberTip from "./TreeMemberTip";
 import FamilyProfile from "./FamilyProfile";
@@ -132,6 +133,7 @@ type Attach = {
   siblingKind?: string;
 };
 type Modal =
+  | { type: "wa"; person: Person }
   | { type: "person"; person?: Person; attach?: Attach }
   | {
       type: "relation";
@@ -335,6 +337,7 @@ function newPerson(): Person {
   };
 }
 function PersonEditor({
+  afterSave,
   state,
   person,
   attach,
@@ -344,6 +347,7 @@ function PersonEditor({
   onPhoto,
 }: {
   state: State;
+  afterSave: (p: Person) => void;
   person?: Person;
   attach?: Attach;
   commit: (s: State) => Promise<void>;
@@ -475,14 +479,14 @@ function PersonEditor({
         if (suggestionsFor(next, parentId, childId).length) { setPendingFamily({state:next,parentId,childId}); return; }
       }
       await commit(next);
-      close();
+      afterSave(saved);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   }
-  if (pendingFamily) return <Dialog title="Saran hubungan keluarga" close={() => setPendingFamily(null)}><FamilySuggestions state={pendingFamily.state} childId={pendingFamily.childId} items={suggestionsFor(pendingFamily.state,pendingFamily.parentId,pendingFamily.childId)} commit={async next => { await commit(next); close(); }} close={() => setPendingFamily(null)} /></Dialog>;
+  if (pendingFamily) return <Dialog title="Saran hubungan keluarga" close={() => setPendingFamily(null)}><FamilySuggestions state={pendingFamily.state} childId={pendingFamily.childId} items={suggestionsFor(pendingFamily.state,pendingFamily.parentId,pendingFamily.childId)} commit={async next => { await commit(next); afterSave(next.persons.find(v=>v.id===p.id)!); }} close={() => setPendingFamily(null)} /></Dialog>;
   return (
     <Dialog title={person ? "Edit anggota" : "Tambah anggota"} close={cancel}>
       <form onSubmit={submit}>
@@ -549,11 +553,12 @@ function PersonEditor({
               placeholder="Agama, boleh dikosongkan" />
           </label>
           <label>
-            Nomor HP
+            Nomor HP / WhatsApp
             <input type="tel" autoComplete="tel" maxLength={40}
               value={p.phone ?? ""}
               onChange={(e) => update("phone", e.target.value)}
               placeholder="Contoh: 0812 3456 7890" />
+            {!person&&<small>Setelah disimpan, Anda bisa mengirim undangan ke nomor ini.</small>}
           </label>
         </div>
         <label>
@@ -2508,6 +2513,7 @@ export default function App({ readOnly = false, publicView = false, privateFamil
             </section>
             <section className="card">
               {publicView && <p>Anda melihat profil publik. Biodata pribadi hanya tersedia sesuai hak akses akun keluarga.</p>}
+              {!publicView && !readOnly && <InviteSender key={JSON.stringify([person.id,person.name,person.phone,person.status])} person={person}/>}
               <ProfileShare key={person.id} id={person.id} name={person.name} />
               <h2>Biodata</h2>
               <dl className="biodata">
@@ -3181,8 +3187,15 @@ export default function App({ readOnly = false, publicView = false, privateFamil
           Memproses…
         </div>
       )}
+      {modal?.type === "wa" && <Dialog title="Anggota tersimpan" close={()=>setModal(null)}>
+        <InviteSender person={modal.person} close={()=>setModal(null)}/>
+      </Dialog>}
       {modal?.type === "person" && (
         <PersonEditor
+          afterSave={p=>{
+            if(!readOnly && !publicView && !modal.person && p.phone?.trim() && p.status!=="deceased") setModal({type:"wa",person:p});
+            else setModal(null);
+          }}
           state={state}
           person={modal.person}
           attach={modal.attach}

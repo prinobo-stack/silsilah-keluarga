@@ -1,3 +1,4 @@
+import {waSchema,waService} from "./wa.ts";
 import {configureDrive,driveSchema,transferDrive} from "./drive.ts";
 import { partitionBranch } from "./branch-edits.ts";
 import {prepareReviewedProposal} from "./reviewed-proposal.ts";
@@ -172,6 +173,7 @@ export async function createFamilyServer(options: {
   `);
   await initTables();
   await db.exec(driveSchema);
+  await db.exec(waSchema);
   await db.exec("CREATE TABLE IF NOT EXISTS public.login_limits(key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires BIGINT NOT NULL)");
   let directoryReady: Promise<unknown> | undefined;
   const initDirectory = () => directoryReady ??= db.exec(`CREATE TABLE IF NOT EXISTS public.silsilah_spaces(
@@ -196,6 +198,7 @@ export async function createFamilyServer(options: {
     (await db
       .prepare("INSERT INTO __space__.audit(actor,action,at) VALUES(?,?,?)")
       .run(actor, action, new Date().toISOString()));
+  const wa=waService(db,fail,audit);
   const cookie = (token: string, age = 604800) =>
     `family_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${origin.protocol === "https:" ? "; Secure" : ""}`;
   const session = async (req: IncomingMessage) => {
@@ -292,6 +295,34 @@ export async function createFamilyServer(options: {
       if (path.startsWith("/api/") && !["GET", "HEAD"].includes(method)) {
         if (req.headers.origin !== origin.origin)
           fail(403, "Asal permintaan tidak diizinkan.");
+      }
+      if (path === "/api/wa/claim" && method === "POST") {
+        await rate(req);
+        const d = await json(req);
+        const token = text(d?.token,43);
+        if (d.password === undefined) return respond(res,200,await wa.redeem(token));
+        const salt = secret();
+        const stored = (await passwordHash(password(d.password),salt)).toString("hex");
+        return respond(res,202,await wa.redeem(token,{salt,stored}));
+      }
+      if (path === "/api/wa/invite" && method === "POST") {
+        const actor=await auth(req,"write");
+        await rate(req);
+        const d=await json(req);
+        return respond(res,200,await wa.issue(actor,text(d?.person,64),text(d.phone,40),text(d.name,200),d.replace));
+      }
+      if (path === "/api/wa/contact") {
+        const owner=await auth(req,"owner");
+        if (method === "GET") return respond(res,200,{number:await wa.contact()});
+        if (method === "POST") return respond(res,200,await wa.saveContact(owner,(await json(req))?.number));
+      }
+      if (path === "/api/wa/requests") {
+        const owner=await auth(req,"owner");
+        if (method === "GET") return respond(res,200,{rows:await wa.list()});
+        if (method === "POST") {
+          const d=await json(req);
+          return respond(res,200,await wa.decide(owner,text(d?.id,64),d.action));
+        }
       }
       if (path === "/api/drive" && (method === "GET" || method === "POST")) {
         const owner = await auth(req,"owner");
@@ -1000,6 +1031,7 @@ export async function createFamilyServer(options: {
         return respond(res, 200, {
           revision: row?.revision ?? 0,
           updatedAt: row?.updated_at,
+          waPending: u.role==="owner" ? (await db.prepare("SELECT count(*)::int AS n FROM public.silsilah_wa WHERE space=? AND requested_at IS NOT NULL AND expires>?").get(db.familyCode()??"main",Date.now())).n : undefined,
           role: u.role,
         });
       }
@@ -1169,7 +1201,7 @@ export async function createFamilyServer(options: {
     try {
       const path = new URL(req.url ?? "/", origin).pathname;
       const api = path.startsWith("/api/");
-      const legacyPaths = ["/api/login","/api/setup","/api/status","/api/register-family","/api/join-family"];
+      const legacyPaths = ["/api/wa/claim","/api/login","/api/setup","/api/status","/api/register-family","/api/join-family"];
       const code = api && !legacyPaths.includes(path) ? familySession(req.headers.cookie ?? "")?.code : undefined;
       await db.withRequest(async()=>{
         if(!code) return handle(req,res);

@@ -59,6 +59,7 @@ async function sync(forcePull: boolean): Promise<string> {
   verifyAccount();
   const remote = await api("revision");
   verifyAccount();
+  if(Number.isInteger(remote.waPending)) window.dispatchEvent(new CustomEvent("wa-count",{detail:{account:pinned,count:remote.waPending}}));
   let revision = remote.revision;
   if (!Number.isSafeInteger(revision) || revision < 0)
     throw Error("Revisi server tidak valid.");

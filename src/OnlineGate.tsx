@@ -1,3 +1,4 @@
+import {WhatsAppClaim,WhatsAppRequests} from "./WhatsAppInvite";
 import { DriveBackup } from "./DriveBackup";
 import {FamilyAdmin} from "./FamilyAdmin";
 import { MemberPassword } from "./AccountSettings";
@@ -26,6 +27,10 @@ const roles = {
 const rememberedKey = "silsilah-web-account";
 const loggedOutKey = "silsilah-web-explicit-logout";
 export default function OnlineGate() {
+  const invitation = /^#undang-wa=([A-Za-z0-9_-]{43})$/.exec(location.hash);
+  return invitation ? <WhatsAppClaim token={invitation[1]}/> : <FamilyGate/>;
+}
+function FamilyGate() {
   const [notice,setNotice] = useState("");
   const [user, setUser] = useState<OnlineUser | null>(null),
     [ready, setReady] = useState(false),
@@ -303,6 +308,14 @@ function FamilyPanel({
     [members, setMembers] = useState<any[]>([]),
     [profiles, setProfiles] = useState<{id:string; name:string; birth:string}[]>([]),
     [audit, setAudit] = useState<any[]>([]);
+  const [waCount,setWaCount] = useState(0);
+  useEffect(()=>{
+    const count=(e:Event)=>{const d=(e as CustomEvent).detail;if(d.account===user.id)setWaCount(d.count);};
+    const synced=(e:Event)=>setStatus((e as CustomEvent).detail);
+    window.addEventListener("wa-count",count);
+    window.addEventListener("wa-synced",synced);
+    return ()=>{window.removeEventListener("wa-count",count);window.removeEventListener("wa-synced",synced);};
+  },[user.id]);
   const [invite,setInvite]=useState<string>("");
   const [directory,setDirectory]=useState<{rows:({name:string;owner_name:string;code:string}&SharingSettings)[];next:number|null}|null>(null);
   const [deletedDirectory, setDeletedDirectory] = useState(false);
@@ -409,12 +422,14 @@ function FamilyPanel({
           <span>
             <strong>Keluarga Bersama</strong> · {user.name}{" "}
             <small>{roles[user.role]}</small>
+            {waCount>0&&<strong> · {waCount} pendaftaran WhatsApp</strong>}
           </span>
           <span className="sync-status" role="status">
             {status}
           </span>
         </summary>
         <div className="online-panel-body">
+          {user.role==="owner"&&<WhatsAppRequests refresh={loadMembers} count={waCount} changed={setWaCount}/>}
           <p>
             Sinkronisasi otomatis saat halaman aktif, sekitar setiap 30 detik
             dan setelah perubahan. Jika offline, perubahan pengelola tersimpan
