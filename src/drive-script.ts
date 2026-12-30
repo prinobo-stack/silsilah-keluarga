@@ -9,7 +9,7 @@ function pasangCadangan() {
     const folder = DriveApp.createFolder("Yaabaniina - " + pair.space);
     props.setProperties({setup:code, token:pair.token, folder:folder.getId(), revision:"0"});
   }
-  const triggers = ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === "cadangkanKeluarga");
+  const triggers = ScriptApp.getProjectTriggers().filter(t => ["cadangkanKeluarga","cadanganDanLaporan"].includes(t.getHandlerFunction()));
   if (!triggers.length) {
     ScriptApp.newTrigger("cadangkanKeluarga").timeBased().atHour(2).everyDays(1).inTimezone("Asia/Jakarta").create();
   }
@@ -65,7 +65,7 @@ function cadangkanKeluarga() {
 }
 
 function hentikanCadangan() {
-  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === "cadangkanKeluarga")
+  ScriptApp.getProjectTriggers().filter(t => ["cadangkanKeluarga","cadanganDanLaporan"].includes(t.getHandlerFunction()))
     .forEach(t => ScriptApp.deleteTrigger(t));
   const props = PropertiesService.getUserProperties();
   ["setup","token","folder","revision"].forEach(k => props.deleteProperty(k));

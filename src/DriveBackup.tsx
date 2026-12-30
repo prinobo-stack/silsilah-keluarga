@@ -1,3 +1,4 @@
+import laporan from "./Laporan.gs?raw";
 import {useState} from "react";
 import {api} from "./online";
 import {driveScript} from "./drive-script";
@@ -39,6 +40,22 @@ export function DriveBackup() {
       {status.last_check && <p>Pemeriksaan terakhir · {new Date(status.last_check).toLocaleString("id-ID")}</p>}
       {status.saved_at && <p>ZIP terakhir · revisi {status.saved_revision} · {new Date(status.saved_at).toLocaleString("id-ID")}</p>}
       {status.folder && <p><a href={"https://drive.google.com/drive/folders/"+status.folder} target="_blank" rel="noreferrer">Buka folder cadangan</a></p>}
+      {status.connected && <details>
+        <summary>Laporan Google Spreadsheet</summary>
+        <p>Laporan mengikuti ZIP resmi setiap hari sekitar pukul 02.00 WIB. Perubahan di tujuh tab laporan akan diganti saat sinkronisasi. Simpan catatan pribadi di tab lain.</p>
+        <ol>
+          <li>Salin skrip laporan di bawah ini.</li>
+          <li>Buka <a href="https://script.google.com/home" target="_blank" rel="noreferrer">Google Apps Script</a> dengan akun yang memasang cadangan. Pilih proyek lama yang berisi <b>pasangCadangan</b>.</li>
+          <li>Di samping File, ketuk <b>+ → Skrip</b>. Beri nama <b>Laporan</b>, tempel skrip di file baru itu lalu simpan. Pertahankan file cadangan yang lama.</li>
+          <li>Pilih <b>pasangLaporan</b> lalu <b>Jalankan</b>. Izinkan akses Google Sheets. Tautan laporan muncul di log eksekusi setelah ZIP pertama tersedia.</li>
+        </ol>
+        <textarea readOnly rows={4} aria-label="Skrip laporan Spreadsheet" value={laporan} onFocus={e=>e.target.select()}/>
+        <button type="button" className="primary" onClick={async()=>{
+          try {await navigator.clipboard.writeText(laporan);setMessage("Skrip laporan disalin.");}
+          catch {setMessage("Pilih seluruh skrip laporan lalu salin secara manual.");}
+        }}>Salin skrip laporan</button>
+        <p>Spreadsheet dan folder foto berisi data pribadi. Gunakan folder cadangan yang aksesnya dibatasi. Tab Riwayat menampilkan waktu pembuatan dan perubahan terakhir tiap profil.</p>
+      </details>}
       {status.connected && !status.saved_at && <p>Belum ada ZIP yang dikonfirmasi tersimpan.</p>}
       <button className="secondary" disabled={busy} onClick={()=>void run("pair")}>{status.connected || status.pairing?"Buat skrip pengganti":"Siapkan cadangan"}</button>
       {(status.connected || status.pairing) && <button className="secondary" disabled={busy} onClick={()=>void run("disconnect")}>Cabut akses</button>}
