@@ -8,7 +8,7 @@ const version = createHash("sha256")
 writeFileSync(
   "dist/sw.js",
   `self.addEventListener('message',e=>{if(e.data?.type==='activate-notifications')self.skipWaiting();});
-self.addEventListener('notificationclick',e=>{e.notification.close();e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(async windows=>{const client=windows.find(c=>new URL(c.url).origin===self.location.origin);if(client){await client.focus();client.postMessage({type:'open-proposals',account:e.notification.data?.account});}else await self.clients.openWindow('/?usulan=1');}));});
+self.addEventListener('notificationclick',e=>{e.notification.close();e.waitUntil(self.clients.matchAll({type:'window',includeUncontrolled:true}).then(async windows=>{const official=e.notification.data?.type==='official';const client=windows.find(c=>new URL(c.url).origin===self.location.origin);if(client){await client.focus();client.postMessage({type:official?'open-official':'open-proposals',account:e.notification.data?.account});}else await self.clients.openWindow(official?'/?pembaruan=1':'/?usulan=1');}));});
 const CACHE='silsilah-web-${version}';
 const ASSETS=${JSON.stringify(["/", ...assets])};
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS))));

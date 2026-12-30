@@ -1,3 +1,4 @@
+import { DriveBackup } from "./DriveBackup";
 import {FamilyAdmin} from "./FamilyAdmin";
 import { MemberPassword } from "./AccountSettings";
 import { AccountSettings } from "./AccountSettings";
@@ -508,6 +509,7 @@ function FamilyPanel({
           {user.role === "owner" && (
             <section>
               <h2 id="bagikan-keluarga">Akun dan tautan keluarga</h2>
+              <DriveBackup key={user.id} />
               {user.familyCode && <><FamilyAdmin platform={false} refresh={loadMembers} /><FamilySharing /></>}
               {user.familyCode && <><button className="secondary" disabled={busy} onClick={()=>void action(async()=>setInvite((await api("invites",{})).code))}>Buat kode undangan</button>
                 {invite && <p>Bagikan kode keluarga <strong>{user.familyCode}</strong> dan kode undangan <input aria-label="Kode undangan" readOnly value={invite} onFocus={e=>e.currentTarget.select()} /> hanya kepada penerima. Berlaku 24 jam dan satu kali pakai.</p>}</>}

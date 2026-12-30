@@ -17,6 +17,7 @@ export interface AlertState {
   items: ProposalAlert[];
   initialized: boolean;
   pending: number;
+  revision?: number;
 }
 export const emptyAlerts = (): AlertState => ({
   seen: {},
@@ -76,6 +77,7 @@ export function updateAlerts(
   const keep = Object.entries(seen).slice(-200);
   return {
     state: {
+      revision: previous.revision,
       initialized: true,
       pending: rows.filter((p) => p.status === "pending").length,
       seen: Object.fromEntries(keep),
@@ -87,4 +89,20 @@ export function updateAlerts(
     fresh,
     pending: rows.filter((p) => p.status === "pending").length,
   };
+}
+
+export function revisionAlert(state:AlertState, detail:{
+  revision:number; previous:number; updatedAt?:string; own?:boolean;
+}):AlertState {
+  const {revision,previous,updatedAt,own} = detail;
+  const last = state.revision ?? previous;
+  if (!Number.isSafeInteger(revision) || revision < 0 || (state.revision !== undefined && revision <= state.revision)) return state;
+  if (own || !last && state.revision === undefined || revision <= last) return {...state,revision};
+  const count = revision-last;
+  const item = {
+    id:"revision:"+revision,proposalId:"",title:"Data keluarga diperbarui",
+    body:count+" revisi baru · data resmi kini di revisi "+revision+".",
+    time:Date.parse(updatedAt ?? "") || Date.now(),read:false
+  };
+  return {...state,revision,items:[item,...state.items].slice(0,40)};
 }

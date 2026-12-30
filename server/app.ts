@@ -1,3 +1,4 @@
+import {configureDrive,driveSchema,transferDrive} from "./drive.ts";
 import { partitionBranch } from "./branch-edits.ts";
 import {prepareReviewedProposal} from "./reviewed-proposal.ts";
 import {DEFAULT_PUBLIC_PRIVACY,parsePublicPrivacy,privacyKey} from "../src/public-privacy.ts";
@@ -170,6 +171,7 @@ export async function createFamilyServer(options: {
     CREATE TABLE IF NOT EXISTS __space__.audit(id BIGSERIAL PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, at TEXT NOT NULL);
   `);
   await initTables();
+  await db.exec(driveSchema);
   await db.exec("CREATE TABLE IF NOT EXISTS public.login_limits(key TEXT PRIMARY KEY, attempts INTEGER NOT NULL, expires BIGINT NOT NULL)");
   let directoryReady: Promise<unknown> | undefined;
   const initDirectory = () => directoryReady ??= db.exec(`CREATE TABLE IF NOT EXISTS public.silsilah_spaces(
@@ -273,9 +275,29 @@ export async function createFamilyServer(options: {
       const url = new URL(req.url ?? "/", origin);
       const path = url.pathname,
         method = req.method ?? "GET";
+      if (path === "/api/drive-transfer" && method === "POST") {
+        const key = String(req.headers["x-silsilah-backup"] ?? "");
+        if (!key || req.headers.cookie) fail(403,"Koneksi cadangan tidak valid.");
+        const data = await json(req);
+        const result = await transferDrive(db,key,data.action,data.revision,data.folder);
+        if (!result) fail(403,"Hubungkan ulang Google Drive dari akun admin.");
+        if (result.zip) {
+          res.writeHead(200,{"Content-Type":"application/zip","X-Family-Revision":String(result.revision),
+            "X-Archive-Sha256":result.checksum!});
+          res.end(result.zip);
+          return;
+        }
+        return respond(res,200,result);
+      }
       if (path.startsWith("/api/") && !["GET", "HEAD"].includes(method)) {
         if (req.headers.origin !== origin.origin)
           fail(403, "Asal permintaan tidak diizinkan.");
+      }
+      if (path === "/api/drive" && (method === "GET" || method === "POST")) {
+        const owner = await auth(req,"owner");
+        const action = method === "POST" ? (await json(req)).action : "status";
+        if (!["status","pair","disconnect"].includes(action)) fail(400,"Pilihan tidak valid.");
+        return respond(res,200,await configureDrive(db,owner.id,action));
       }
       if (path === "/api/privacy" && (method === "GET" || method === "POST")) {
         if (db.familyCode()) {
@@ -359,6 +381,7 @@ export async function createFamilyServer(options: {
             ? "UPDATE public.silsilah_spaces SET deleted_at=now(), share_token=NULL, share_listed=false WHERE code=? AND deleted_at IS NULL"
             : "UPDATE public.silsilah_spaces SET deleted_at=NULL WHERE code=? AND deleted_at IS NOT NULL").run(d.code);
           if (changed.changes !== 1) fail(404,"Keluarga tidak ditemukan atau statusnya sudah berubah.");
+          if (deleting) await db.prepare("DELETE FROM public.silsilah_drive WHERE space=?").run(d.code);
           if (deleting) await db.inFamily(d.code,async()=>{ await db.exec("DELETE FROM __space__.sessions"); });
           await audit(admin.id,(deleting ? "archive-family:" : "restore-family:")+d.code);
           await db.exec("COMMIT");
@@ -972,10 +995,11 @@ export async function createFamilyServer(options: {
       if (method === "GET" && path === "/api/revision") {
         const u = (await auth(req));
         const row = (await db
-          .prepare("SELECT revision FROM __space__.family WHERE id=1")
-          .get()) as { revision: number } | undefined;
+          .prepare("SELECT revision,updated_at FROM __space__.family WHERE id=1")
+          .get()) as { revision: number; updated_at:string } | undefined;
         return respond(res, 200, {
           revision: row?.revision ?? 0,
+          updatedAt: row?.updated_at,
           role: u.role,
         });
       }

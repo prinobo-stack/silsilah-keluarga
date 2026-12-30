@@ -62,6 +62,9 @@ async function sync(forcePull: boolean): Promise<string> {
   let revision = remote.revision;
   if (!Number.isSafeInteger(revision) || revision < 0)
     throw Error("Revisi server tidak valid.");
+  window.dispatchEvent(new CustomEvent("official-revision", {
+    detail:{account:pinned,revision,previous:local.meta.revision,updatedAt:remote.updatedAt}
+  }));
   let approvedPull = false;
   if (local.meta.pendingId && !forcePull) {
     const p = await api("proposals/" + local.meta.pendingId + "/status");
@@ -172,6 +175,9 @@ async function sync(forcePull: boolean): Promise<string> {
       ? { id: result.proposalId, version: result.proposalVersion }
       : undefined,
   );
+  if (result.revision > revision) window.dispatchEvent(new CustomEvent("official-revision", {
+    detail:{account:pinned,revision:result.revision,previous:revision,own:true}
+  }));
   window.dispatchEvent(new Event("proposal-changed"));
   if (result.branchPublished) return "Perubahan dalam jalur tersimpan · usulan lainnya menunggu admin";
   if (result.proposalId) return "Usulan terkirim · menunggu persetujuan admin";

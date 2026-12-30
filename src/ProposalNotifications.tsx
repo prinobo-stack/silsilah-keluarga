@@ -4,6 +4,7 @@ import { api, type OnlineUser } from "./online";
 import {
   alertKey,
   emptyAlerts,
+  revisionAlert,
   updateAlerts,
   type AlertState,
 } from "./proposal-alerts";
@@ -20,6 +21,7 @@ function read(key: string): AlertState {
         seen: s.seen,
         items: s.items.filter((i: any) => i && typeof i.id === "string" && typeof i.title === "string" && typeof i.body === "string" && Number.isFinite(i.time) && typeof i.read === "boolean").slice(0, 40),
         initialized: !!s.initialized,
+        revision: Number.isSafeInteger(s.revision) ? s.revision : undefined,
         pending: Number.isSafeInteger(s.pending) && s.pending >= 0 && s.pending <= 100 ? s.pending : 0,
       };
   } catch {}
@@ -57,7 +59,7 @@ export function ProposalNotifications({
       /* Alerts still work in memory. */
     }
   };
-  async function deviceNotice(count: number, category?: string) {
+  async function deviceNotice(count: number, category?: string, official = false) {
     if (!supported || Notification.permission !== "granted" || !enabled.current)
       return;
     try {
@@ -69,11 +71,11 @@ export function ProposalNotifications({
         await registration.showNotification(
           category ? "Silsilah · " + category : "Silsilah · pembaruan usulan",
           {
-            body: count
+            body: official ? "Ada pembaruan data resmi. Buka aplikasi untuk melihat revisi terbaru." : count
               ? `Ada ${count} pemberitahuan usulan keluarga. Buka aplikasi untuk melihat status.`
-              : "Notifikasi usulan keluarga sudah diaktifkan.",
-            tag: "silsilah-proposals-" + user.id,
-            data: { type: "proposals", account: user.id },
+              : "Notifikasi keluarga sudah diaktifkan.",
+            tag: (official ? "silsilah-data-" : "silsilah-proposals-") + user.id,
+            data: { type: official ? "official" : "proposals", account: user.id },
           },
         );
     } catch {
@@ -83,11 +85,11 @@ export function ProposalNotifications({
     }
   }
   useEffect(() => {
-    if (user.role === "viewer") return;
+
     let cancelled = false,
       running = false;
     const poll = async () => {
-      if (running || cancelled || !navigator.onLine) return;
+      if (user.role === "viewer" || running || cancelled || !navigator.onLine) return;
       running = true;
       try {
         const response = await api("proposals");
@@ -113,6 +115,16 @@ export function ProposalNotifications({
         running = false;
       }
     };
+    const official = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (cancelled || detail.account !== user.id) return;
+      const old = current.current;
+      const next = revisionAlert(old,detail);
+      if (next === old) return;
+      save(next);
+      if (next.items !== old.items) void deviceNotice(1,next.items[0].title,true);
+    };
+    window.addEventListener("official-revision",official);
     void poll();
     const interval = setInterval(() => void poll(), 15000);
     const wake = () => {
@@ -122,6 +134,7 @@ export function ProposalNotifications({
     window.addEventListener("proposal-changed", wake);
     document.addEventListener("visibilitychange", wake);
     const click = (e: MessageEvent) => {
+      if (e.data?.type === "open-official" && e.data.account === user.id) setOpen(true);
       if (e.data?.type === "open-proposals" && e.data.account === user.id) {
         setOpen(true);
         onOpen();
@@ -139,12 +152,14 @@ export function ProposalNotifications({
     window.addEventListener("storage", storage);
     const clear = (e: Event) => {if ((e as CustomEvent).detail===user.id){cancelled=true;enabled.current=false;current.current=emptyAlerts();setState(emptyAlerts());setPending(0);}};
     window.addEventListener("proposal-clear",clear);
-    if (new URLSearchParams(location.search).get("usulan") === "1") {
+    if (new URLSearchParams(location.search).get("pembaruan") === "1") setOpen(true);
+    if (user.role !== "viewer" && new URLSearchParams(location.search).get("usulan") === "1") {
       setOpen(true);
       onOpen();
     }
     return () => {
       cancelled = true;
+      window.removeEventListener("official-revision",official);
       clearInterval(interval);
       window.removeEventListener("online", wake);
       window.removeEventListener("proposal-changed", wake);
@@ -154,29 +169,27 @@ export function ProposalNotifications({
       window.removeEventListener("proposal-clear",clear);
     };
   }, [user.id, user.role]);
-  if (user.role === "viewer") return null;
+
   const unread = state.items.filter((i) => !i.read).length;
   return (
-    <aside className="proposal-notifications" aria-label="Notifikasi usulan">
+    <aside className="proposal-notifications" aria-label="Notifikasi keluarga">
       <button
         className="secondary"
         aria-expanded={open}
-        aria-label={`Notifikasi usulan (${unread} belum dibaca)`}
+        aria-label={`Notifikasi keluarga (${unread} belum dibaca)`}
         onClick={() => setOpen((v) => !v)}
       >
         <Bell size={18} /> Notifikasi{" "}
         {unread > 0 && <span className="badge">{unread}</span>}
       </button>
-      <span className="pending-count" role="status">
+      {user.role !== "viewer" && <span className="pending-count" role="status">
         {pending} usulan menunggu admin
-      </span>
+      </span>}
       {open && (
         <div className="notification-body">
-          <h2>Pemberitahuan usulan</h2>
+          <h2>Pemberitahuan keluarga</h2>
           <p className="muted">
-            Status diperiksa sekitar setiap 15 detik selama halaman berjalan dan
-            internet tersambung. Jika browser ditutup, pembaruan terlihat saat
-            dibuka kembali.
+            Data resmi diperiksa saat sinkronisasi, sekitar setiap 30 detik saat halaman aktif dan online. Saat aplikasi ditutup, pembaruan muncul setelah dibuka kembali.
           </p>
           <div className="profile-actions">
             <button
@@ -193,9 +206,9 @@ export function ProposalNotifications({
             >
               Tandai semua dibaca
             </button>
-            <button className="primary" onClick={onOpen}>
+            {user.role !== "viewer" && <button className="primary" onClick={onOpen}>
               Buka daftar usulan
-            </button>
+            </button>}
           </div>
           {supported ? (
             <button
@@ -238,7 +251,7 @@ export function ProposalNotifications({
             </p>
           )}
           {message && <p role="status">{message}</p>}
-          {!state.items.length && <p>Belum ada pemberitahuan usulan.</p>}
+          {!state.items.length && <p>Belum ada pemberitahuan keluarga.</p>}
           <ul className="notification-list">
             {state.items.map((item) => (
               <li key={item.id} className={item.read ? "" : "unread"}>

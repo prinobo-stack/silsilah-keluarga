@@ -111,6 +111,27 @@ test("ruang keluarga privat, undangan sekali pakai, dan direktori Super Admin", 
     assert.equal((await request("member-requests",{id:queue.rows[0].id,action:"reject"},a)).status,200);
     assert.equal((await request("login",{...credentials,login:"ditolak"})).status,401);
     assert.equal(editor.familyCode,a.familyCode);
+    const transfer=(key:string,action:string,revision?:number)=>bridgeRequest(new Request(origin+"/api/drive-transfer",{
+      method:"POST",headers:{"Content-Type":"application/json","X-Silsilah-Backup":key},
+      body:JSON.stringify({action,revision,folder:"folderForTest"})
+    }),"203.0.113.12",app.handleRequest);
+    assert.equal((await request("drive",{action:"pair"},editor)).status,403);
+    assert.equal((await request("drive")).status,401);
+    const pair=await (await request("drive",{action:"pair"},a)).json();
+    assert.equal((await transfer(pair.code,"download")).status,403);
+    const {token}=await (await transfer(pair.code,"pair")).json();
+    assert.equal((await transfer(pair.code,"pair")).status,403);
+    const backup=await transfer(token,"download",0);
+    assert.equal(backup.status,200);
+    const archive=await inspectBackup(new Uint8Array(await backup.arrayBuffer()));
+    assert.equal(archive.state.persons[0].name,"Profil-Mawar-Fiktif");
+    assert.equal((await transfer(token,"saved",999)).status,403);
+    assert.equal((await transfer(token,"saved",1)).status,200);
+    assert.equal((await (await request("drive",undefined,a)).json()).saved_revision,1);
+    assert.equal((await (await request("drive",undefined,b)).json()).connected,false);
+    assert.equal((await (await transfer(token,"download",1)).json()).unchanged,true);
+    await request("drive",{action:"disconnect"},a);
+    assert.equal((await transfer(token,"download")).status,403);
     assert.ok((await read(editor)).includes("Profil-Mawar-Fiktif"));
     assert.equal((await request("invites",{},editor)).status,403);
     assert.equal((await request("join-family",{...join,login:"anggota-lain"})).status,400);
