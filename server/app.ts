@@ -181,6 +181,10 @@ export async function createFamilyServer(options: {
       ADD COLUMN IF NOT EXISTS share_nicknames BOOLEAN NOT NULL DEFAULT false,
       ADD COLUMN IF NOT EXISTS share_token TEXT,
       ADD COLUMN IF NOT EXISTS share_listed BOOLEAN NOT NULL DEFAULT false;
+    CREATE TABLE IF NOT EXISTS public.silsilah_requests(
+      id TEXT PRIMARY KEY, space TEXT NOT NULL REFERENCES public.silsilah_spaces(code),
+      login TEXT NOT NULL, name TEXT NOT NULL, salt TEXT NOT NULL, password TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE(space,login));
     CREATE UNIQUE INDEX IF NOT EXISTS silsilah_spaces_share_token_idx ON public.silsilah_spaces(share_token)
       WHERE share_token IS NOT NULL`).catch(e=>{ directoryReady=undefined; throw e; });
   // Optional registration starts only on an already-initialized installation.
@@ -438,6 +442,53 @@ export async function createFamilyServer(options: {
           res.end(bytes);
         });
       }
+      if (method === "GET" && path === "/api/platform/stats") {
+        if (db.familyCode() || !options.enableFamilyRegistration) fail(403,"Khusus Super Admin.");
+        await auth(req,"owner");
+        await initDirectory();
+        const spaces = await db.prepare(`SELECT code, deleted_at, share_allowed AND share_listed
+          AND share_token IS NOT NULL AS listed FROM public.silsilah_spaces`).all();
+        const active = spaces.filter(s => !s.deleted_at);
+        const pending = await db.prepare(`SELECT count(*)::int AS total FROM public.silsilah_requests r
+          JOIN public.silsilah_spaces s ON s.code=r.space WHERE s.deleted_at IS NULL`).get();
+        const schemas = ["public", ...active.map(s => familySchema(s.code))];
+        let accounts = 0;
+        for (let i=0; i<schemas.length; i+=40) {
+          const queries = schemas.slice(i,i+40).map(schema =>
+            "SELECT count(*) AS total FROM "+schema+".users WHERE active=1");
+          const row = await db.prepare("SELECT sum(total)::int AS total FROM ("+queries.join(" UNION ALL ")+") counts").get();
+          accounts += row.total;
+        }
+        return respond(res,200,{families:schemas.length, accounts, pending:pending.total,
+          deleted:spaces.length-active.length, listed:active.filter(s=>s.listed).length});
+      }
+      if (path === "/api/member-requests" && db.familyCode()) {
+        const owner = await auth(req,"owner");
+        const space = db.familyCode();
+        if (method === "GET") {
+          const rows = await db.prepare("SELECT id,name,login,created_at FROM public.silsilah_requests WHERE space=? ORDER BY created_at").all(space);
+          return respond(res,200,{rows});
+        }
+        if (method === "POST") {
+          const d = await json(req);
+          const id = text(d.id,64);
+          if (!["approve","reject"].includes(d.action)) fail(400,"Keputusan tidak valid.");
+          await db.exec("BEGIN IMMEDIATE");
+          try {
+            const entry = await db.prepare("SELECT * FROM public.silsilah_requests WHERE space=? AND id=? FOR UPDATE").get(space,id);
+            if (!entry) fail(409,"Pendaftaran sudah diproses atau tidak tersedia.");
+            if (d.action === "approve") {
+              const saved = await db.prepare(`INSERT INTO __space__.users(id,login,name,salt,password,role)
+                VALUES(?,?,?,?,?,'editor') ON CONFLICT(login) DO NOTHING`).run(id,entry.login,entry.name,entry.salt,entry.password);
+              if (!saved.changes) fail(409,"Nama akun sudah digunakan. Minta anggota mendaftar dengan nama akun lain.");
+            }
+            await db.prepare("DELETE FROM public.silsilah_requests WHERE space=? AND id=?").run(space,id);
+            await audit(owner.id,"registration:"+d.action+":"+id);
+            await db.exec("COMMIT");
+          } catch (e) { await db.exec("ROLLBACK"); throw e; }
+          return respond(res,200,{ok:true});
+        }
+      }
       if (method === "GET" && path === "/api/platform/families") {
         if (db.familyCode() || !options.enableFamilyRegistration) fail(403,"Khusus Super Admin.");
         await auth(req,"owner");
@@ -474,14 +525,14 @@ export async function createFamilyServer(options: {
             const inv=await db.prepare("SELECT role FROM __space__.invites WHERE code_hash=? AND expires>? AND used_by IS NULL FOR UPDATE").get(hash(d.code),Date.now());
             if(!inv) fail(400,"Undangan tidak berlaku atau sudah dipakai.");
             if (await db.prepare("SELECT 1 FROM __space__.users WHERE login=?").get(login)) fail(409,"Nama akun sudah dipakai di keluarga ini.");
-            await db.prepare("INSERT INTO __space__.users(id,login,name,salt,password,role) VALUES(?,?,?,?,?,'editor')").run(id,login,name,salt,stored);
-            await db.prepare("UPDATE __space__.invites SET used_by=? WHERE code_hash=?").run(id,hash(d.code));
-            await audit(id,"join-private-family");
-            const sessionCookie=await storeSession(id);
+            const saved = await db.prepare(`INSERT INTO public.silsilah_requests(id,space,login,name,salt,password)
+              VALUES(?,?,?,?,?,?) ON CONFLICT(space,login) DO NOTHING`).run(id,d.familyCode,login,name,salt,stored);
+            if (!saved.changes) fail(409,"Nama akun sudah menunggu persetujuan.");
+            await db.prepare("UPDATE __space__.invites SET expires=0 WHERE code_hash=?").run(hash(d.code));
+            await audit(id,"registration:pending");
             await db.exec("COMMIT");
-            res.setHeader("Set-Cookie",sessionCookie);
           } catch(e) {await db.exec("ROLLBACK");throw e;}
-          return respond(res,201,{user:{id,login,name,role:"editor",familyCode:db.familyCode()}});
+          return respond(res,202,{pending:true});
         });
       }
       if (["/api/join", "/api/invites", "/api/revoke-invites"].includes(path))
@@ -519,6 +570,8 @@ export async function createFamilyServer(options: {
         const stored = (await passwordHash(password(data.password),salt)).toString("hex");
         (await auth(req,"owner"));
         if ((await db.prepare("SELECT 1 FROM __space__.users WHERE login=?").get(login))) fail(409,"Nama akun sudah dipakai.");
+        if (db.familyCode() && await db.prepare("SELECT 1 FROM public.silsilah_requests WHERE space=? AND login=?").get(db.familyCode(),login))
+          fail(409,"Nama akun sudah menunggu persetujuan.");
         (await db.prepare("INSERT INTO __space__.users(id,login,name,salt,password,role) VALUES(?,?,?,?,?,'editor')").run(id,login,name,salt,stored));
         (await audit(owner.id,"create-member:"+id));
         return respond(res,201,{user:{id,name,login,role:"editor"}});

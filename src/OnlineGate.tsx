@@ -1,3 +1,4 @@
+import {FamilyAdmin} from "./FamilyAdmin";
 import { MemberPassword } from "./AccountSettings";
 import { AccountSettings } from "./AccountSettings";
 import { PublicTree } from "./PublicTree";
@@ -24,6 +25,7 @@ const roles = {
 const rememberedKey = "silsilah-web-account";
 const loggedOutKey = "silsilah-web-explicit-logout";
 export default function OnlineGate() {
+  const [notice,setNotice] = useState("");
   const [user, setUser] = useState<OnlineUser | null>(null),
     [ready, setReady] = useState(false),
     [setup, setSetup] = useState(false),
@@ -99,6 +101,12 @@ export default function OnlineGate() {
         throw Error("Konfirmasi kata sandi belum sama.");
       d.delete("passwordConfirmation");
       const result = await api(mode, Object.fromEntries(d.entries()));
+      if (result.pending) {
+        setNotice("Pendaftaran terkirim. Tunggu persetujuan admin, lalu masuk dengan kode keluarga "+d.get("familyCode")+" dan nama akun "+d.get("login")+".");
+        setMode("login");
+        return;
+      }
+      setNotice("");
       const previous = JSON.parse(
         localStorage.getItem(rememberedKey) ?? "null",
       );
@@ -205,7 +213,9 @@ export default function OnlineGate() {
       <section className="sl-access-card" aria-labelledby="sl-access-title">
         <div className="sl-entry-icon"><Waypoints size={22} aria-hidden="true" /></div>
         <h2 id="sl-access-title">{setup ? "Aktifkan akun admin pertama" : mode==="register-family" ? "Buat Silsilah Keluarga" : mode==="join-family" ? "Gabung lewat Undangan" : "Masuk akun keluarga"}</h2>
-        <form className="sl-access-form" onSubmit={submit}>
+        {mode==="login" && notice && <p role="status">{notice}</p>}
+        {mode==="join-family" && <p>Admin keluarga perlu menyetujui pendaftaran sebelum Anda dapat masuk.</p>}
+        <form key={mode} className="sl-access-form" onSubmit={submit}>
           {setup && <>
             <label>Nama lengkap<input name="name" required maxLength={100} autoComplete="name" /></label>
             <label>Token aktivasi server<input name="code" type="password" required minLength={32} autoComplete="off" spellCheck={false} /></label>
@@ -254,7 +264,7 @@ export default function OnlineGate() {
               ? "Memproses…"
               : mode === "login"
                 ? "Masuk sekarang"
-                : mode==="register-family" ? "Buat keluarga" : mode==="join-family" ? "Gabung keluarga" : "Aktifkan admin"}
+                : mode==="register-family" ? "Buat keluarga" : mode==="join-family" ? "Ajukan pendaftaran" : "Aktifkan admin"}
           </button>
         </form>
         <p className="muted">
@@ -467,7 +477,8 @@ function FamilyPanel({
           )}
           {user.familyCode && <p className="muted">Ruang privat · Kode keluarga: <strong>{user.familyCode}</strong>. Simpan kode ini untuk masuk kembali.</p>}
           {user.platformAdmin && <section>
-            <h2>Super Admin · Daftar keluarga</h2>
+            <FamilyAdmin platform key={directoryNote} />
+            <h3>Daftar keluarga</h3>
             <p className="muted">Daftar ruang dan adminnya saja. Isi pohon dan foto keluarga tidak ditampilkan.</p>
             <button className="secondary" disabled={busy} onClick={()=>void action(()=>loadDirectory(0,false))}>Lihat daftar keluarga</button>
             <button className="secondary" disabled={busy} onClick={()=>void action(()=>loadDirectory(0,!deletedDirectory))}>{deletedDirectory ? "Lihat keluarga aktif" : "Lihat keluarga terhapus"}</button>
@@ -497,7 +508,7 @@ function FamilyPanel({
           {user.role === "owner" && (
             <section>
               <h2 id="bagikan-keluarga">Akun dan tautan keluarga</h2>
-              {user.familyCode && <FamilySharing />}
+              {user.familyCode && <><FamilyAdmin platform={false} refresh={loadMembers} /><FamilySharing /></>}
               {user.familyCode && <><button className="secondary" disabled={busy} onClick={()=>void action(async()=>setInvite((await api("invites",{})).code))}>Buat kode undangan</button>
                 {invite && <p>Bagikan kode keluarga <strong>{user.familyCode}</strong> dan kode undangan <input aria-label="Kode undangan" readOnly value={invite} onFocus={e=>e.currentTarget.select()} /> hanya kepada penerima. Berlaku 24 jam dan satu kali pakai.</p>}</>}
               <AccountSettings busy={busy} action={action} refresh={loadMembers} />
